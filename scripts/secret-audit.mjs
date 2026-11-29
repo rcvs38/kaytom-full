@@ -10,8 +10,15 @@ const ROOT = resolve(import.meta.dirname, '..')
 const SKIP_DIRS = new Set([
   'node_modules', 'dist', 'release', 'build', '.git', '.gradle', 'Pods',
   '.idea', '.vscode', 'scripts', 'android', 'ios', 'assets', 'public',
+  // Yerel kimlik bilgileri: .gitignore ile dışlanır, asla kaynak koda girmez.
+  'secrets',
 ])
-const SKIP_FILES = new Set(['package-lock.json', '.env', '.env.example', 'secret-audit.mjs'])
+const SKIP_FILES = new Set([
+  'package-lock.json', '.env', '.env.example', 'secret-audit.mjs',
+  // Firebase Android config cihaz dosyasıdır (.gitignore ile dışlanır).
+  'google-services.json',
+  'kaytom-fcm-service-account.json',
+])
 // Yerel (cihaz içi) kimlik sözleşmesi ve protokol test vektörü gerçek sır değildir.
 const ALLOWED_LINES = new Set([
   'src/components/AuthScreen.tsx:80',
