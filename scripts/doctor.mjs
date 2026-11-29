@@ -22,8 +22,25 @@ if (existsSync(envPath)) {
   check('Supabase .env', false, '.env.example dosyasını .env olarak kopyalayın (opsiyonel)')
 }
 
-const turnConfigured = /VITE_TURN_URLS=turn[s]?:\/\//.test(envText)
-check('TURN/yedek medya yolu', true, turnConfigured ? 'Özel TURN uçları tanımlı' : 'Herkese açık TURN uçları yedekte hazır')
+const envLine = (key) => (envText.match(new RegExp(`^${key}=(.*)$`, 'm'))?.[1] || '').trim().replace(/^["']|["']$/g, '')
+const turnUrls = envLine('VITE_TURN_URLS')
+const turnUsername = envLine('VITE_TURN_USERNAME')
+const turnCredential = envLine('VITE_TURN_CREDENTIAL')
+const turnSharedKey = envLine('VITE_TURN_SHARED_KEY')
+const stunUrls = envLine('VITE_STUN_URLS')
+const turnEndpoints = turnUrls.split(/[\s,;]+/).filter((item) => /^turns?:/i.test(item))
+const turnReady = turnEndpoints.length > 0 &&
+  Boolean(turnUsername || turnSharedKey) &&
+  Boolean(turnCredential || turnSharedKey)
+check(
+  'TURN/varsayılan medya yolu',
+  turnReady,
+  turnReady
+    ? `Varsayılan TURN hazır (${turnEndpoints.length} adres), STUN ${stunUrls || 'yerleşik yedekler'}`
+    : turnEndpoints.length === 0
+      ? '.env içinde VITE_TURN_URLS tanımlı değil'
+      : 'VITE_TURN_USERNAME/CREDENTIAL veya SHARED_KEY eksik',
+)
 
 const googleServices = join(root, 'android', 'app', 'google-services.json')
 check('Android FCM yapılandırması', existsSync(googleServices), existsSync(googleServices) ? 'google-services.json mevcut' : 'google-services.json yok; FCM pasif')

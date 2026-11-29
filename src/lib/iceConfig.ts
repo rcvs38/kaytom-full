@@ -84,6 +84,25 @@ function envValue(name: string): string {
   }
 }
 
+/** Ayarlar ekranında varsayılan olarak gösterilen, build sırasında .env'den gömülen yapılandırma. */
+export interface TurnUserConfig {
+  urls: string[]
+  username: string
+  credential: string
+  sharedKey: string
+  stunUrls: string[]
+}
+
+export function defaultTurnUserConfig(): TurnUserConfig {
+  return {
+    urls: splitUrls(envValue('VITE_TURN_URLS')),
+    username: envValue('VITE_TURN_USERNAME'),
+    credential: envValue('VITE_TURN_CREDENTIAL'),
+    sharedKey: envValue('VITE_TURN_SHARED_KEY'),
+    stunUrls: splitUrls(envValue('VITE_STUN_URLS')),
+  }
+}
+
 async function hmacCredential(text: string, sharedKey: string): Promise<string> {
   if (!globalThis.crypto?.subtle) return ''
   const key = await crypto.subtle.importKey(
@@ -263,9 +282,10 @@ async function buildIceServers(): Promise<RTCIceServer[]> {
     storedStunUrls(),
   ])
   const providers: TurnProvider[] = []
-  for (const provider of [custom, stored]) {
-    if (provider && !providers.some((item) => item.id === provider.id)) providers.push(provider)
-  }
+  // Ayarlar'da kaydedilen yapılandırma, .env varsayılanını tamamen geçersiz kılar.
+  // Kayıt yoksa derleme sırasında gömülen Metered TURN kullanılır.
+  const active = stored ?? custom
+  if (active) providers.push(active)
   // Kullanıcı kendi TURN sunucusunu tanımladıysa herkese açık Metered
   // uçları denemeyiz; arama medyası yalnızca girilen sunucu üzerinden gider.
   if (providers.length === 0) {
@@ -287,8 +307,10 @@ async function buildIceServers(): Promise<RTCIceServer[]> {
 
 export async function getIceServers(): Promise<RTCIceServer[]> {
   const providersSignature = await Promise.all([configuredProvider(), storedProvider(), storedStunUrls()])
-    .then(([custom, stored, stun]) =>
-      `${providerSignature([custom, stored].filter(Boolean) as TurnProvider[])}::${stun.join('|')}`)
+    .then(([custom, stored, stun]) => {
+      const active = stored ?? custom
+      return `${providerSignature(active ? [active] : [])}::${stun.join('|')}`
+    })
   if (cache && cache.signature === providersSignature && Date.now() - cache.at < CACHE_TTL_MS) {
     return cache.servers
   }

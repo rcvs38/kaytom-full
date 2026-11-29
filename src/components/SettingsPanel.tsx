@@ -8,7 +8,7 @@ import { TRANSLATION_LANGUAGES } from '../lib/languages'
 import { requestNotificationPermission } from '../lib/notifications'
 import { clearPin, hasPin, isBiometricAvailable, lockApp, registerBiometricCredential, setPin, setSecurityPrefs, useSecurityPrefs } from '../lib/security'
 import { secureGet, secureRemove, secureSet, secureStorageBackend } from '../lib/secureStore'
-import { refreshIceServers } from '../lib/iceConfig'
+import { defaultTurnUserConfig, refreshIceServers, type TurnUserConfig } from '../lib/iceConfig'
 import { ensureFirewall, getFirewallStatus, type FirewallStatus } from '../lib/firewall'
 import { buildDiagnosticsReport } from '../lib/diagnostics'
 import { exportTextFile } from '../lib/share'
@@ -73,12 +73,21 @@ export function SettingsPanel({ open, onClose, onAdmin, onQr }: Props) {
   const [tomkayUrl, setTomkayUrl] = useState(tomkayServerUrl)
   const [tomkayContactId, setTomkayContactId] = useState('')
   const [tomkayCode, setTomkayCode] = useState('')
-  const [turnUrls, setTurnUrls] = useState('')
-  const [turnUsername, setTurnUsername] = useState('')
-  const [turnCredential, setTurnCredential] = useState('')
-  const [turnSharedKey, setTurnSharedKey] = useState('')
-  const [stunUrls, setStunUrls] = useState('')
+  const turnDefaults = useRef<TurnUserConfig>(defaultTurnUserConfig()).current
+  const [turnUrls, setTurnUrls] = useState(turnDefaults.urls.join('\n'))
+  const [turnUsername, setTurnUsername] = useState(turnDefaults.username)
+  const [turnCredential, setTurnCredential] = useState(turnDefaults.credential)
+  const [turnSharedKey, setTurnSharedKey] = useState(turnDefaults.sharedKey)
+  const [stunUrls, setStunUrls] = useState(turnDefaults.stunUrls.join('\n'))
   const [firewall, setFirewall] = useState<FirewallStatus>({ supported: false, enabled: false, rule: '', port: 47832, state: 'unsupported' })
+
+  const applyTurnConfig = (config: TurnUserConfig) => {
+    setTurnUrls(config.urls.join('\n'))
+    setTurnUsername(config.username)
+    setTurnCredential(config.credential)
+    setTurnSharedKey(config.sharedKey)
+    setStunUrls(config.stunUrls.join('\n'))
+  }
 
   useEffect(() => {
     if (!open) return
@@ -94,18 +103,24 @@ export function SettingsPanel({ open, onClose, onAdmin, onQr }: Props) {
     setTomkayUrl(tomkayServerUrl)
     setTomkayCode('')
     void getFirewallStatus().then(setFirewall)
+    applyTurnConfig(turnDefaults)
     void (async () => {
       try {
         const raw = await secureGet('kaytom_turn_config_v1')
         if (!raw) return
         const saved = JSON.parse(raw) as Record<string, unknown>
-        setTurnUrls(Array.isArray(saved.urls) ? saved.urls.join('\n') : String(saved.urls ?? ''))
-        setTurnUsername(String(saved.username ?? ''))
-        setTurnCredential(String(saved.credential ?? ''))
-        setTurnSharedKey(String(saved.sharedKey ?? ''))
-        setStunUrls(Array.isArray(saved.stunUrls) ? saved.stunUrls.join('\n') : String(saved.stunUrls ?? ''))
+        const list = (value: unknown): string[] => Array.isArray(value)
+          ? value.map((item) => String(item))
+          : String(value ?? '').split(/[\s,;]+/).filter(Boolean)
+        applyTurnConfig({
+          urls: list(saved.urls),
+          username: String(saved.username ?? ''),
+          credential: String(saved.credential ?? ''),
+          sharedKey: String(saved.sharedKey ?? ''),
+          stunUrls: list(saved.stunUrls),
+        })
       } catch {
-        /* bozuk kayıt varsa alanlar boş kalır */
+        /* bozuk kayıt varsa varsayılanlar korunur */
       }
     })()
   }, [me, open, tomkayServerUrl])
@@ -181,11 +196,7 @@ export function SettingsPanel({ open, onClose, onAdmin, onQr }: Props) {
 
   const clearTurnConfig = async () => {
     await secureRemove('kaytom_turn_config_v1')
-    setTurnUrls('')
-    setTurnUsername('')
-    setTurnCredential('')
-    setTurnSharedKey('')
-    setStunUrls('')
+    applyTurnConfig(turnDefaults)
     refreshIceServers()
     show(t('settings.turnCleared'), 'success')
   }
