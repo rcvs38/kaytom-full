@@ -18,11 +18,22 @@
 import { NETWORK_CHANGE_EVENT, startNetworkEvents } from './networkInfo'
 import { phoneChannel, phoneDigits } from './phone'
 
+/** Kendi WSS broker'ınız varsa (örn. 443) .env ile ekleyebilirsiniz; ilk denenir. */
+function envBrokers(): string[] {
+  try {
+    const raw = String((import.meta.env as Record<string, unknown>).VITE_MQTT_BROKERS ?? '')
+    return raw.split(/[\s,;]+/).map((item) => item.trim()).filter((item) => /^wss:\/\//i.test(item))
+  } catch {
+    return []
+  }
+}
+
 /**
  * 443 numaralı port neredeyse tüm operatörlerde açık olduğu için ilk sıradadır.
  * Diğer uç noktalar paralel denenir; biri başarılı olursa diğerleri kapatılır.
  */
 const BROKERS = [
+  ...envBrokers(),
   'wss://mqtt.eclipseprojects.io:443/mqtt',
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',

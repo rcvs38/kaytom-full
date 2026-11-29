@@ -8,16 +8,31 @@ let accessToken = '';
 let accessTokenExpiry = 0;
 
 function configure() {
+  // Yerelde dosya yolu, bulutta doğrudan JSON ortam değişkeni kullanılabilir.
+  const sources = [];
+  const inline = String(process.env.KAYTOM_FCM_SERVICE_ACCOUNT_JSON || '').trim();
+  if (inline.startsWith('{')) sources.push(inline);
   const path = process.env.KAYTOM_FCM_SERVICE_ACCOUNT || '';
-  if (!path) return false;
-  try {
-    account = JSON.parse(fs.readFileSync(path, 'utf8'));
-    projectId = process.env.KAYTOM_FCM_PROJECT_ID || account.project_id || '';
-    return Boolean(account.client_email && account.private_key && projectId);
-  } catch {
-    account = null;
-    return false;
+  if (path) {
+    try {
+      sources.push(fs.readFileSync(path, 'utf8'));
+    } catch {
+      /* dosya yoksa inline JSON denenir */
+    }
   }
+  for (const raw of sources) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed.client_email || !parsed.private_key) continue;
+      account = parsed;
+      projectId = process.env.KAYTOM_FCM_PROJECT_ID || parsed.project_id || '';
+      if (projectId) return true;
+    } catch {
+      /* sıradaki kaynağa geç */
+    }
+  }
+  account = null;
+  return false;
 }
 
 const enabled = configure();
@@ -68,7 +83,10 @@ function cleanHint(hint) {
     fromName: text(hint.fromName, 80),
     ts: String(Date.now()),
   };
-  const publicUrl = text(process.env.KAYTOM_PUBLIC_TOMKAY_URL, 200);
+  // KAYTOM_PUBLIC_TOMKAY_URL boşsa, istemcinin varsayılan röle adresini kullan.
+  // Böylece tek bir wss:// adresi hem uygulamaya hem FCM uyandırma sinyaline gider.
+  const configured = text(process.env.KAYTOM_PUBLIC_TOMKAY_URL || process.env.VITE_TOMKAY_RELAY_URL, 200).replace(/\/$/, '');
+  const publicUrl = configured.replace(/^https:\/\//, 'wss://');
   if (/^wss:\/\//.test(publicUrl)) data.serverUrl = publicUrl;
   return data;
 }

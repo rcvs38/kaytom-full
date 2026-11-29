@@ -276,7 +276,7 @@
     "relayUrl": "Röle adresi",
     "relayThisDevice": "Bu cihazın adresi",
     "tomkayTitle": "Şifreli Tomkay rölesi",
-    "tomkayHint": "Mesajlar, teslim bilgileri ve arama sinyalleri şifreli zarf olarak taşınır. Windows sürümü yerel adresi otomatik yayınlar; Android ve web için wss:// sunucu adresi girin.",
+    "tomkayHint": "Mesajlar, teslim bilgileri ve arama sinyalleri şifreli zarf olarak taşınır. Bulut rölesi .env'den hazır gelir; Android ve web için wss:// adresini değiştirmek isterseniz düzenleyip kaydedin.",
     "tomkayStatus": "Bağlantı durumu",
     "tomkayIdentity": "Tomkay kimliği",
     "tomkayVerify": "Güvenlik kodu",

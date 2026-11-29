@@ -25,6 +25,7 @@ import { getSecurityPrefs } from './security'
 import { ensureLocalContactUser, ensureLocalOwner, isLocalOwner, OWNER_EMAIL } from './localBackend'
 import { startSignaling, stopSignaling, updateSignalingIdentity, type RelayPeer } from './signaling'
 import {
+  defaultTomkayServerUrl,
   getActiveTomkayIdentity,
   getStoredTomkayServerUrl,
   lookupTomkayPeers,
@@ -307,7 +308,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   })
   const [contactsPermissionDenied, setContactsPermissionDenied] = useState(false)
   const [tomkayStatus, setTomkayStatus] = useState<TomkayStatus>('offline')
-  const [tomkayServerUrl, setTomkayServerUrlState] = useState(() => getStoredTomkayServerUrl())
+  const [tomkayServerUrl, setTomkayServerUrlState] = useState(() => getStoredTomkayServerUrl() || defaultTomkayServerUrl())
   const [tomkayIdentityId, setTomkayIdentityId] = useState('')
 
   const stateRef = useRef(state)
@@ -687,7 +688,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setTomkayServer = useCallback(
     async (url: string) => {
       setStoredTomkayServerUrl(url)
-      setTomkayServerUrlState(getStoredTomkayServerUrl())
+      setTomkayServerUrlState(getStoredTomkayServerUrl() || defaultTomkayServerUrl())
       if (stateRef.current.me && backendKind === 'local') await connectTomkay()
     },
     [connectTomkay],

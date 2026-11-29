@@ -51,6 +51,9 @@ android/app/src/main/res/xml/config.xml
 android/capacitor-cordova-android-plugins/
 android/app/google-services.json
 
+# Tomkay rölesinin yerel kuyruk dosyası (sunucu verisi)
+server/tomkay/data.json
+
 # Paketlenmiş uygulama çıktıları
 *.apk
 *.aab

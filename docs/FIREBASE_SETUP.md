@@ -33,9 +33,12 @@ FCM yalnızca iki dosya da doğru yere konursa aktif olur. Eksikse uygulama sess
 
    | Değişken | Zorunlu | Değer |
    |---|---|---|
-   | `KAYTOM_FCM_SERVICE_ACCOUNT` | Evet | Servis hesabı JSON’unun **tam dosya yolu** (JSON içeriği değil) |
+   | `KAYTOM_FCM_SERVICE_ACCOUNT` | Hayır* | Servis hesabı JSON’unun **tam dosya yolu** (yerel kullanım) |
+   | `KAYTOM_FCM_SERVICE_ACCOUNT_JSON` | Hayır* | Servis hesabı JSON’unun **tam içeriği** (bulut Secret variable). Tanımlıysa dosya yolundan önce kullanılır. |
    | `KAYTOM_FCM_PROJECT_ID` | Hayır | Firebase proje ID’si; boşsa JSON içindeki `project_id` kullanılır |
-   | `KAYTOM_PUBLIC_TOMKAY_URL` | Hayır | Herkese açık Tomkay rölesi adresi, yalnızca `wss://...` ise uyandırma ipucuna eklenir |
+   | `KAYTOM_PUBLIC_TOMKAY_URL` | Hayır | Herkese açık Tomkay rölesi adresi, yalnızca `wss://...` ise uyandırma ipucuna eklenir; boşsa `VITE_TOMKAY_RELAY_URL` kullanılır |
+
+   \* İkisinden biri tanımlı olmalıdır.
 
    Örnek:
 
@@ -49,6 +52,7 @@ FCM yalnızca iki dosya da doğru yere konursa aktif olur. Eksikse uygulama sess
 
 - **Geliştirme:** proje kökündeki `.env` dosyasına (`server/tomkay/env.js` otomatik okur).
 - **Paketlenmiş Windows EXE:** Electron `userData` klasöründeki `kaytom.env` dosyasına (Windows’ta genellikle `%APPDATA%\KAYTOM\kaytom.env`). Uygulama bu dosyayı açılışta okur ve Tomkay rölesini başlatmadan önce ortama yükler.
+- **Bulut (Render/Railway):** servis ayarlarında `KAYTOM_FCM_SERVICE_ACCOUNT_JSON` Secret variable olarak eklenir; bkz. [`CLOUD_DEPLOY.md`](CLOUD_DEPLOY.md). JSON içeriği asla Git’e konmaz.
 - **Alternatif:** uygulamayı/ sunucuyu başlatmadan önce kabukta tanımlayın:
 
   ```powershell

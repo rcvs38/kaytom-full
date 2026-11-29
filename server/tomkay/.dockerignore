@@ -1,0 +1,6 @@
+node_modules
+data.json
+*.log
+.env
+.env.*
+*service-account*.json

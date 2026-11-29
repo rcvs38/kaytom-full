@@ -276,7 +276,7 @@
     "relayUrl": "Relay address",
     "relayThisDevice": "This device's address",
     "tomkayTitle": "Encrypted Tomkay relay",
-    "tomkayHint": "Messages, delivery receipts and call signals travel as encrypted envelopes. The Windows version publishes its local address automatically; enter a wss:// server address on Android and web.",
+    "tomkayHint": "Messages, delivery receipts and call signals travel as encrypted envelopes. The cloud relay is prefilled from .env; edit and save the wss:// address on Android and web only if you want to override it.",
     "tomkayStatus": "Connection status",
     "tomkayIdentity": "Tomkay identity",
     "tomkayVerify": "Safety code",

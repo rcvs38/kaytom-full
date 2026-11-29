@@ -119,6 +119,16 @@ export function normalizeTomkayServerUrl(value: string): string {
   }
 }
 
+/** Build sırasında .env'den gömülen varsayılan bulut rölesi. */
+export function defaultTomkayServerUrl(): string {
+  try {
+    const value = String((import.meta.env as Record<string, unknown>).VITE_TOMKAY_RELAY_URL ?? '')
+    return normalizeTomkayServerUrl(value)
+  } catch {
+    return ''
+  }
+}
+
 async function getBridgeTomkayUrl(): Promise<string> {
   const bridge = (window as unknown as {
     kaytomTomkay?: { info?: () => Promise<{ url?: string; lanUrls?: string[] }> }
@@ -132,7 +142,8 @@ async function getBridgeTomkayUrl(): Promise<string> {
 }
 
 export async function resolveTomkayServerUrl(): Promise<string> {
-  return normalizeTomkayServerUrl(getStoredTomkayServerUrl()) || (await getBridgeTomkayUrl())
+  // Kullanıcı kaydı > .env varsayılanı > Windows yerel köprüsü.
+  return normalizeTomkayServerUrl(getStoredTomkayServerUrl()) || defaultTomkayServerUrl() || (await getBridgeTomkayUrl())
 }
 
 async function loadTomkayIdentity(phone: string): Promise<TomkayIdentity> {

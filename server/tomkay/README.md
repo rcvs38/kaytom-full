@@ -6,9 +6,14 @@ Yalnızca şifreli zarf taşır. Mesajlar teslim edilene kadar (en fazla 30 gün
     npm install && npm test      # 13 test
     npm start                    # ws://localhost:8080
 
-## Yayına alma (VPS, ~5 €/ay yeterli)
-1. Alan adınızı sunucunun IP'sine yönlendirin, Caddyfile içindeki alanadi.com'u değiştirin.
-2. Sunucuda Docker kurun, bu klasörü kopyalayın:  docker compose up -d
-3. Uygulamada Ayarlar → Sunucu ve güvenlik → adres: wss://alanadi.com
+## Yayına alma
 
-Her zaman wss:// (TLS) kullanın. ws:// yalnızca yerel test içindir.
+- **Render / Railway (ücretsiz, GitHub’dan):** kökteki `render.yaml`, `railway.json`
+  ve `Dockerfile` hazırdır. Adım adım: [`docs/CLOUD_DEPLOY.md`](../../docs/CLOUD_DEPLOY.md).
+- **VPS (~5 €/ay):** alan adınızı IP’ye yönlendirin, `Caddyfile` içindeki
+  `alanadi.com` değerini değiştirin, bu klasörde `docker compose up -d` çalıştırın.
+  Uygulamada Ayarlar → Şifreli Tomkay rölesi → adres: `wss://alanadi.com`.
+
+Her zaman `wss://` (TLS) kullanın. `ws://` yalnızca yerel test içindir.
+Bulut servisi `PORT` değişkenini otomatik verir; `DB_FILE` varsayılanı
+`/data/data.json`’dur.

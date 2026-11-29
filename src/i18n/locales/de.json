@@ -276,7 +276,7 @@
     "relayUrl": "Relay-Adresse",
     "relayThisDevice": "Adresse dieses Geräts",
     "tomkayTitle": "Verschlüsselter Tomkay-Relay",
-    "tomkayHint": "Nachrichten, Zustellbestätigungen und Anrufsignale werden als verschlüsselte Umschläge übertragen. Die Windows-Version veröffentlicht ihre lokale Adresse automatisch; unter Android und im Web eine wss://-Serveradresse eingeben.",
+    "tomkayHint": "Nachrichten, Zustellbestätigungen und Anrufsignale werden als verschlüsselte Umschläge übertragen. Der Cloud-Relay ist aus .env vorausgefüllt; die wss://-Adresse unter Android und Web nur bei Bedarf ändern und speichern.",
     "tomkayStatus": "Verbindungsstatus",
     "tomkayIdentity": "Tomkay-Identität",
     "tomkayVerify": "Sicherheitscode",

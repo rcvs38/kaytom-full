@@ -42,10 +42,53 @@ check(
       : 'VITE_TURN_USERNAME/CREDENTIAL veya SHARED_KEY eksik',
 )
 
+const relayUrl = envLine('VITE_TOMKAY_RELAY_URL')
+const publicUrl = envLine('KAYTOM_PUBLIC_TOMKAY_URL')
+const effectivePublicUrl = publicUrl || relayUrl
+const relayReady = /^wss:\/\//.test(relayUrl)
+check(
+  'Tomkay bulut rölesi',
+  relayReady,
+  relayReady ? `Varsayılan röle hazır: ${relayUrl}` : '.env içinde VITE_TOMKAY_RELAY_URL=wss://... tanımlı değil; yerel mod',
+)
+const publicReady = /^wss:\/\//.test(effectivePublicUrl)
+const publicMismatch = Boolean(publicUrl && relayUrl && publicUrl !== relayUrl)
+check(
+  'FCM uyandırma rölesi',
+  publicReady && !publicMismatch,
+  publicMismatch
+    ? 'KAYTOM_PUBLIC_TOMKAY_URL ile VITE_TOMKAY_RELAY_URL farklı; aynı wss:// adresini kullanın'
+    : publicReady
+      ? `FCM serverUrl hazır: ${effectivePublicUrl}`
+      : 'KAYTOM_PUBLIC_TOMKAY_URL veya VITE_TOMKAY_RELAY_URL wss:// olmalı',
+)
+
 const googleServices = join(root, 'android', 'app', 'google-services.json')
 check('Android FCM yapılandırması', existsSync(googleServices), existsSync(googleServices) ? 'google-services.json mevcut' : 'google-services.json yok; FCM pasif')
-const accountPath = process.env.KAYTOM_FCM_SERVICE_ACCOUNT || (envText.match(/^KAYTOM_FCM_SERVICE_ACCOUNT=(.*)$/m)?.[1] || '').trim().replace(/^["']|["']$/g, '')
-check('FCM servis hesabı', Boolean(accountPath && existsSync(accountPath)), accountPath && existsSync(accountPath) ? 'Servis hesabı okunabilir' : 'KAYTOM_FCM_SERVICE_ACCOUNT tanımlı değil; FCM pasif')
+const inlineAccount = process.env.KAYTOM_FCM_SERVICE_ACCOUNT_JSON || envLine('KAYTOM_FCM_SERVICE_ACCOUNT_JSON')
+const inlineAccountOk = (() => {
+  if (!inlineAccount.trim().startsWith('{')) return false
+  try {
+    const value = JSON.parse(inlineAccount)
+    return Boolean(value.client_email && value.private_key && (value.project_id || process.env.KAYTOM_FCM_PROJECT_ID || envLine('KAYTOM_FCM_PROJECT_ID')))
+  } catch {
+    return false
+  }
+})()
+const accountPath = process.env.KAYTOM_FCM_SERVICE_ACCOUNT || envLine('KAYTOM_FCM_SERVICE_ACCOUNT')
+const fileAccountOk = Boolean(accountPath && existsSync(accountPath))
+const fcmReady = inlineAccountOk || fileAccountOk
+check(
+  'FCM servis hesabı',
+  fcmReady,
+  fcmReady
+    ? inlineAccountOk ? 'JSON ortam değişkeni okunabilir' : 'Servis hesabı okunabilir'
+    : 'KAYTOM_FCM_SERVICE_ACCOUNT_JSON veya KAYTOM_FCM_SERVICE_ACCOUNT tanımlı değil; FCM pasif',
+)
+
+const deployFiles = ['render.yaml', 'railway.json', 'Dockerfile', join('server', 'tomkay', 'Dockerfile'), join('server', 'tomkay', 'package-lock.json')]
+const deployReady = deployFiles.every((file) => existsSync(join(root, file)))
+check('Bulut dağıtım dosyaları', deployReady, deployReady ? 'Render/Railway/Docker hazır' : 'Eksik: render.yaml, railway.json veya Dockerfile')
 
 if (process.platform === 'win32') {
   const firewall = spawnSync('netsh', ['advfirewall', 'firewall', 'show', 'rule', 'name=KAYTOM-LAN-47832'], { encoding: 'utf8', windowsHide: true, timeout: 6000 })
