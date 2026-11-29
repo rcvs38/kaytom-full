@@ -1,0 +1,19 @@
+{
+  "name": "KAYTOM",
+  "short_name": "KAYTOM",
+  "description": "Güvenli, hızlı ve çok platformlu mesajlaşma uygulaması",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f6f9fb",
+  "theme_color": "#00B4D8",
+  "lang": "tr",
+  "icons": [
+    { "src": "./assets/app-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./assets/app-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Yeni sohbet", "short_name": "Yeni", "url": "./index.html?action=new" }
+  ]
+}

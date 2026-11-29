@@ -1,0 +1,167 @@
+import { Capacitor } from '@capacitor/core'
+
+export async function requestNotificationPermission(): Promise<boolean> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const { LocalNotifications } = await import('@capacitor/local-notifications')
+      const status = await LocalNotifications.requestPermissions()
+      return status.display === 'granted'
+    } catch {
+      return false
+    }
+  }
+  if (typeof Notification === 'undefined') return false
+  if (Notification.permission === 'granted') return true
+  if (Notification.permission === 'denied') return false
+  try {
+    return (await Notification.requestPermission()) === 'granted'
+  } catch {
+    return false
+  }
+}
+
+export function hasNotificationPermission(): boolean {
+  if (typeof Notification === 'undefined') return false
+  return Notification.permission === 'granted'
+}
+
+export async function showMessageNotification(title: string, body: string, conversationId: string) {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const { LocalNotifications } = await import('@capacitor/local-notifications')
+      await LocalNotifications.schedule({
+        notifications: [
+          {
+            id: Math.floor(Math.random() * 1_000_000) + 1,
+            title,
+            body,
+            schedule: { at: new Date(Date.now() + 200) },
+            extra: { conversationId },
+            sound: 'default',
+          },
+        ],
+      })
+      return
+    } catch {
+      /* fall through to browser notification */
+    }
+  }
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+  try {
+    const notification = new Notification(title, { body, tag: conversationId, icon: './icon.svg' })
+    notification.onclick = () => {
+      window.focus()
+      window.dispatchEvent(new CustomEvent('kaytom:open-chat', { detail: conversationId }))
+      notification.close()
+    }
+  } catch {
+    /* some browsers block constructors from service workers */
+  }
+}
+
+let audioContext: AudioContext | null = null
+
+export function playMessageSound() {
+  try {
+    const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!Context) return
+    audioContext ??= new Context()
+    if (audioContext.state === 'suspended') void audioContext.resume()
+    const now = audioContext.currentTime
+    const notes = [660, 880]
+    notes.forEach((frequency, index) => {
+      const oscillator = audioContext!.createOscillator()
+      const gain = audioContext!.createGain()
+      oscillator.type = 'sine'
+      oscillator.frequency.value = frequency
+      gain.gain.setValueAtTime(0.0001, now + index * 0.12)
+      gain.gain.exponentialRampToValueAtTime(0.12, now + index * 0.12 + 0.02)
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + index * 0.12 + 0.24)
+      oscillator.connect(gain)
+      gain.connect(audioContext!.destination)
+      oscillator.start(now + index * 0.12)
+      oscillator.stop(now + index * 0.12 + 0.25)
+    })
+  } catch {
+    /* audio is optional */
+  }
+}
+
+let ringbackTimer: number | null = null
+let ringbackContext: AudioContext | null = null
+
+/** Arayan tarafın duyduğu "çalıyor" (ringback) sesi. */
+export function startRingbackTone() {
+  if (ringbackTimer !== null) return
+  const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  if (!Context) return
+  ringbackContext ??= new Context()
+  const cycle = () => {
+    const ctx = ringbackContext
+    if (!ctx) return
+    if (ctx.state === 'suspended') void ctx.resume()
+    const now = ctx.currentTime
+    ;[440, 480].forEach((frequency) => {
+      const oscillator = ctx.createOscillator()
+      const gain = ctx.createGain()
+      oscillator.type = 'sine'
+      oscillator.frequency.value = frequency
+      gain.gain.setValueAtTime(0.0001, now)
+      gain.gain.exponentialRampToValueAtTime(0.08, now + 0.05)
+      gain.gain.setValueAtTime(0.08, now + 1.15)
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.3)
+      oscillator.connect(gain)
+      gain.connect(ctx.destination)
+      oscillator.start(now)
+      oscillator.stop(now + 1.35)
+    })
+  }
+  cycle()
+  ringbackTimer = window.setInterval(cycle, 3200)
+}
+
+export function stopRingbackTone() {
+  if (ringbackTimer !== null) {
+    window.clearInterval(ringbackTimer)
+    ringbackTimer = null
+  }
+}
+
+let incomingTimer: number | null = null
+
+/** Gelen aramada telefonun sürekli çalma sesi. */
+export function startIncomingRingtone() {
+  if (incomingTimer !== null) return
+  const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  if (!Context) return
+  ringbackContext ??= new Context()
+  const cycle = () => {
+    const ctx = ringbackContext
+    if (!ctx) return
+    if (ctx.state === 'suspended') void ctx.resume()
+    const now = ctx.currentTime
+    ;[660, 880].forEach((frequency) => {
+      const oscillator = ctx.createOscillator()
+      const gain = ctx.createGain()
+      oscillator.type = 'sine'
+      oscillator.frequency.value = frequency
+      gain.gain.setValueAtTime(0.0001, now)
+      gain.gain.exponentialRampToValueAtTime(0.1, now + 0.04)
+      gain.gain.setValueAtTime(0.1, now + 0.9)
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.05)
+      oscillator.connect(gain)
+      gain.connect(ctx.destination)
+      oscillator.start(now)
+      oscillator.stop(now + 1.1)
+    })
+  }
+  cycle()
+  incomingTimer = window.setInterval(cycle, 3000)
+}
+
+export function stopIncomingRingtone() {
+  if (incomingTimer !== null) {
+    window.clearInterval(incomingTimer)
+    incomingTimer = null
+  }
+}

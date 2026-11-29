@@ -1,0 +1,408 @@
+/**
+ * Tomkay şifreli zarf rölesi istemcisi.
+ *
+ * Sunucu yalnızca ŞİFRELİ zarf taşır; telefon numarası, mesaj metni ve
+ * medya bu kanala düz metin olarak çıkmaz. Kimlik numarası telefon
+ * numarasından türetilir, özel anahtarlar cihazda saklanır.
+ */
+
+import {
+  createTomkayIdentity,
+  deserializeTomkayIdentity,
+  openTomkayEnvelope,
+  sealTomkayEnvelope,
+  serializeTomkayIdentity,
+  signTomkayChallenge,
+  tomkayIdForPhone,
+  type TomkayEnvelope,
+  type TomkayIdentity,
+  type TomkayPeer,
+} from './tomkayCrypto'
+
+const SERVER_KEY = 'kaytom_tomkay_server_v1'
+const IDENTITY_PREFIX = 'kaytom_tomkay_identity_v1_'
+const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000]
+
+export const TOMKAY_DIAGNOSTIC_EVENT = 'kaytom:tomkay-diagnostic'
+
+export type TomkayStatus = 'offline' | 'connecting' | 'online'
+
+export type TomkayIncoming = {
+  mid: string
+  from: string
+  payload: any
+  envelope: TomkayEnvelope
+}
+
+export type TomkayHandlers = {
+  onReady?: (identity: TomkayIdentity) => void
+  onMessage?: (message: TomkayIncoming) => void
+  onPresence?: (list: Array<{ id: string; online: boolean }>) => void
+}
+
+let socket: WebSocket | null = null
+let identity: TomkayIdentity | null = null
+let serverUrl = ''
+let handlers: TomkayHandlers = {}
+let status: TomkayStatus = 'offline'
+let stopped = true
+let reconnectAttempt = 0
+let reconnectTimer: number | null = null
+let requestCounter = 0
+const pending = new Map<number, (message: any) => void>()
+const peers = new Map<string, TomkayPeer>()
+const statusListeners = new Set<(value: TomkayStatus) => void>()
+const watchIds = new Set<string>()
+let lastWatchSignature = ''
+let fcmToken = ''
+
+function emitDiagnostic(event: string, detail: Record<string, unknown> = {}): void {
+  try {
+    window.dispatchEvent(new CustomEvent(TOMKAY_DIAGNOSTIC_EVENT, { detail: { at: Date.now(), event, ...detail } }))
+  } catch {
+    /* olay tahtası yok */
+  }
+}
+
+function setStatus(value: TomkayStatus): void {
+  if (status === value) return
+  status = value
+  emitDiagnostic('status', { state: value, server: serverUrl })
+  statusListeners.forEach((listener) => listener(value))
+}
+
+export function getTomkayStatus(): TomkayStatus {
+  return status
+}
+
+function watchSignature(): string {
+  return [...watchIds].sort().join(',')
+}
+
+export function subscribeTomkayStatus(listener: (value: TomkayStatus) => void): () => void {
+  statusListeners.add(listener)
+  listener(status)
+  return () => statusListeners.delete(listener)
+}
+
+export function getStoredTomkayServerUrl(): string {
+  try {
+    return localStorage.getItem(SERVER_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function setStoredTomkayServerUrl(value: string): void {
+  const normalized = normalizeTomkayServerUrl(value)
+  try {
+    if (normalized) localStorage.setItem(SERVER_KEY, normalized)
+    else localStorage.removeItem(SERVER_KEY)
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export function normalizeTomkayServerUrl(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    if (['http:', 'https:'].includes(parsed.protocol)) parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:'
+    if (!['ws:', 'wss:'].includes(parsed.protocol)) return ''
+    parsed.pathname = parsed.pathname.replace(/\/$/, '')
+    parsed.search = ''
+    parsed.hash = ''
+    return parsed.toString().replace(/\/$/, '')
+  } catch {
+    return ''
+  }
+}
+
+async function getBridgeTomkayUrl(): Promise<string> {
+  const bridge = (window as unknown as {
+    kaytomTomkay?: { info?: () => Promise<{ url?: string; lanUrls?: string[] }> }
+  }).kaytomTomkay
+  try {
+    const info = await bridge?.info?.()
+    return normalizeTomkayServerUrl(info?.url ?? '')
+  } catch {
+    return ''
+  }
+}
+
+export async function resolveTomkayServerUrl(): Promise<string> {
+  return normalizeTomkayServerUrl(getStoredTomkayServerUrl()) || (await getBridgeTomkayUrl())
+}
+
+async function loadTomkayIdentity(phone: string): Promise<TomkayIdentity> {
+  if (identity) return identity
+  const id = await tomkayIdForPhone(phone)
+  let stored: TomkayIdentity | null = null
+  try {
+    const raw = localStorage.getItem(`${IDENTITY_PREFIX}${id}`)
+    if (raw) stored = deserializeTomkayIdentity(JSON.parse(raw))
+  } catch {
+    stored = null
+  }
+  if (!stored) {
+    stored = await createTomkayIdentity(phone)
+    try {
+      localStorage.setItem(`${IDENTITY_PREFIX}${id}`, JSON.stringify(serializeTomkayIdentity(stored)))
+    } catch {
+      /* storage unavailable: oturum boyunca bellekte tutulur */
+    }
+  }
+  identity = stored
+  return stored
+}
+
+export async function getActiveTomkayIdentity(): Promise<TomkayIdentity | null> {
+  return identity
+}
+
+function send(message: Record<string, unknown>): void {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
+}
+
+function request(message: Record<string, unknown>): Promise<any> {
+  const r = ++requestCounter
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      pending.delete(r)
+      resolve({ t: 'error', code: 'timeout' })
+    }, 8000)
+    pending.set(r, (value) => {
+      window.clearTimeout(timer)
+      resolve(value)
+    })
+    send({ ...message, r })
+  })
+}
+
+function scheduleReconnect(): void {
+  if (stopped || reconnectTimer !== null) return
+  const delay = RECONNECT_DELAYS[Math.min(reconnectAttempt, RECONNECT_DELAYS.length - 1)]
+  reconnectAttempt += 1
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = null
+    void connect()
+  }, delay)
+}
+
+async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
+  let message: any
+  try {
+    message = JSON.parse(event.data)
+  } catch {
+    return
+  }
+  if (typeof message?.r === 'number' && pending.has(message.r)) {
+    const resolve = pending.get(message.r)
+    pending.delete(message.r)
+    resolve?.(message)
+  }
+
+  if (message?.t === 'challenge' && identity) {
+    const nonce = Uint8Array.from(atob(message.nonce), (char) => char.charCodeAt(0))
+    const sig = signTomkayChallenge(identity, nonce)
+    await request({
+      t: 'register',
+      id: identity.id,
+      edPub: btoa(String.fromCharCode(...identity.edPub)),
+      xPub: btoa(String.fromCharCode(...identity.xPub)),
+    })
+    send({ t: 'auth', id: identity.id, sig })
+    return
+  }
+
+  if (message?.t === 'ready') {
+    reconnectAttempt = 0
+    setStatus('online')
+    lastWatchSignature = ''
+    if (watchIds.size > 0) {
+      lastWatchSignature = watchSignature()
+      send({ t: 'watch', ids: [...watchIds].slice(0, 500) })
+    }
+    if (fcmToken) send({ t: 'fcm', token: fcmToken })
+    handlers.onReady?.(identity!)
+    return
+  }
+
+  if (message?.t === 'user' || message?.t === 'users') {
+    const list = message.t === 'users' && Array.isArray(message.users) ? message.users : [message]
+    list.forEach((peer: TomkayPeer) => {
+      if (peer?.id && peer.xPub && peer.edPub) peers.set(peer.id, peer)
+    })
+    return
+  }
+
+  if (message?.t === 'presence' && Array.isArray(message.list)) {
+    handlers.onPresence?.(message.list)
+    return
+  }
+
+  if (message?.t === 'msg' && identity) {
+    const from = String(message.from ?? '')
+    const peer = peers.get(from) ?? (await lookupTomkayPeer(from))
+    if (peer) {
+      try {
+        const payload = await openTomkayEnvelope<any>(identity, from, peer.xPub, message.env as TomkayEnvelope)
+        handlers.onMessage?.({ mid: String(message.mid ?? ''), from, payload, envelope: message.env })
+      } catch {
+        // Bozuk/uyuşmayan zarf sessizce atılır; sunucu içeriği zaten okuyamaz.
+      }
+    }
+    send({ t: 'ack', mid: message.mid })
+  }
+}
+
+async function connect(): Promise<void> {
+  if (!identity || !serverUrl) return
+  stopped = false
+  setStatus('connecting')
+  try {
+    const ws = new WebSocket(serverUrl)
+    socket = ws
+    ws.onmessage = (event) => void onSocketMessage(event)
+    ws.onclose = (event) => {
+      // Bilinçli olarak kapatılan eski soket yeniden bağlantı döngüsü başlatmasın.
+      if (socket !== ws) return
+      emitDiagnostic('close', { code: event.code, reason: event.reason, server: serverUrl })
+      socket = null
+      pending.forEach((resolve) => resolve({ t: 'error', code: 'closed' }))
+      pending.clear()
+      if (stopped) return
+      setStatus('offline')
+      // Aynı kimlik başka bir sekme/cihaz tarafından devralındıysa hemen yeniden
+      // bağlanmak iki tarafın birbirini sonsuza kadar değiştirmesine yol açar.
+      // Bu sekme pasif kalır; ağ değişimi veya kullanıcı etkileşimi yeniden dener.
+      if (event.reason !== 'replaced') scheduleReconnect()
+    }
+    ws.onerror = () => {
+      emitDiagnostic('error', { server: serverUrl })
+      ws.close()
+    }
+    await new Promise<void>((resolve) => {
+      if (ws.readyState === WebSocket.OPEN) return resolve()
+      ws.onopen = () => resolve()
+      ws.onerror = () => resolve()
+    })
+  } catch {
+    setStatus('offline')
+    scheduleReconnect()
+  }
+}
+
+/** FCM sinyaliyle uygulama uyandığında geri çekilme süresini atlayıp bağlanır. */
+export function wakeTomkay(): void {
+  if (stopped || !identity || !serverUrl) return
+  if (reconnectTimer !== null) {
+    window.clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
+  reconnectAttempt = 0
+  const old = socket
+  socket = null
+  if (old) {
+    try { old.close() } catch { /* zaten kapalı */ }
+  }
+  void connect()
+}
+
+/** Firebase token'ını Tomkay rölesine kaydeder; bağlantı gelince yeniden gönderilir. */
+export function registerFcmToken(token: string): void {
+  if (!token) return
+  fcmToken = token
+  send({ t: 'fcm', token })
+}
+
+export async function startTomkay(phone: string, nextHandlers: TomkayHandlers = {}): Promise<boolean> {
+  stopTomkay()
+  const url = await resolveTomkayServerUrl()
+  if (!url) return false
+  serverUrl = url
+  handlers = nextHandlers
+  stopped = false
+  identity = await loadTomkayIdentity(phone)
+  await connect()
+  return true
+}
+
+export function stopTomkay(): void {
+  stopped = true
+  if (reconnectTimer !== null) {
+    window.clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
+  if (socket) {
+    const ws = socket
+    socket = null
+    try { ws.close() } catch { /* ignore */ }
+  }
+  pending.forEach((resolve) => resolve({ t: 'error', code: 'stopped' }))
+  pending.clear()
+  watchIds.clear()
+  lastWatchSignature = ''
+  setStatus('offline')
+}
+
+export async function lookupTomkayPeer(id: string): Promise<TomkayPeer | null> {
+  const cached = peers.get(id)
+  if (cached) return cached
+  const response = await request({ t: 'lookup', id })
+  if (response?.t === 'error' || !response?.xPub) return null
+  const peer: TomkayPeer = { id, edPub: String(response.edPub), xPub: String(response.xPub) }
+  peers.set(id, peer)
+  return peer
+}
+
+export async function lookupTomkayPeers(ids: string[]): Promise<TomkayPeer[]> {
+  const unknown = ids.filter((id) => !peers.has(id)).slice(0, 500)
+  if (unknown.length > 0) {
+    const response = await request({ t: 'lookupMany', ids: unknown })
+    if (Array.isArray(response?.users)) {
+      response.users.forEach((peer: TomkayPeer) => {
+        if (peer?.id && peer.xPub && peer.edPub) peers.set(peer.id, peer)
+      })
+    }
+  }
+  return ids.map((id) => peers.get(id)).filter((peer): peer is TomkayPeer => Boolean(peer))
+}
+
+export function watchTomkayPeers(ids: string[]): void {
+  ids.forEach((id) => watchIds.add(id))
+  if (status !== 'online' || watchIds.size === 0) return
+  const signature = watchSignature()
+  if (signature === lastWatchSignature) return
+  lastWatchSignature = signature
+  send({ t: 'watch', ids: [...watchIds].slice(0, 500) })
+}
+
+export interface TomkayPushHint {
+  kind: 'call' | 'message'
+  callId?: string
+  conversationId?: string
+  callKind?: 'audio' | 'video'
+  fromName?: string
+}
+
+export async function sendTomkayPayload(toIds: string[], payload: unknown, hint?: TomkayPushHint): Promise<number> {
+  if (!identity || status !== 'online' || toIds.length === 0) return 0
+  const targets = await lookupTomkayPeers(Array.from(new Set(toIds)))
+  let sent = 0
+  for (const target of targets) {
+    try {
+      const env = await sealTomkayEnvelope(identity, target.id, target.xPub, payload)
+      send({ t: 'send', to: target.id, env, ...(hint ? { hint } : {}) })
+      sent += 1
+    } catch {
+      /* tek alıcı hatası diğerlerini engellemez */
+    }
+  }
+  return sent
+}
+
+export async function tomkayIdFor(phone: string): Promise<string> {
+  return tomkayIdForPhone(phone)
+}

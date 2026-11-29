@@ -1,0 +1,402 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Check, Mic, MicOff, PhoneIncoming, PhoneOff, Search, UserPlus, Video, VideoOff, Volume2, VolumeX, X } from 'lucide-react'
+import { useApp } from '../lib/AppContext'
+import { useCall } from '../lib/CallContext'
+import { setSpeakerphone } from '../lib/permissions'
+import type { AppUser, CallParticipant } from '../lib/types'
+import { cn } from '../lib/utils'
+import { Avatar } from './Avatar'
+import { useToast } from './Toast'
+
+function clock(seconds: number): string {
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return `${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
+}
+
+export function CallOverlay() {
+  const { t } = useTranslation()
+  const { me, users, conversations, isBlocked, addMember } = useApp()
+  const { show } = useToast()
+  const {
+    call,
+    addCallParticipants,
+    localStream,
+    remoteStreams,
+    muted,
+    videoEnabled,
+    speakerEnabled,
+    elapsed,
+    error,
+    acceptCall,
+    declineCall,
+    endCall,
+    toggleMute,
+    toggleVideo,
+    toggleSpeaker,
+    clearError,
+  } = useCall()
+  const localVideoRef = useRef<HTMLVideoElement | null>(null)
+  const remoteVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({})
+  const remoteAudioRefs = useRef<Record<string, HTMLAudioElement | null>>({})
+  const [addOpen, setAddOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState<string[]>([])
+  const [addToChat, setAddToChat] = useState(true)
+  const [adding, setAdding] = useState(false)
+
+  const candidates = useMemo<AppUser[]>(() => {
+    if (!call) return []
+    const conversation = conversations.find((item) => item.id === call.conversationId)
+    if (!conversation) return users.filter((user) => user.id !== me?.id && !call.participants.some((p) => p.id === user.id))
+    const inCall = new Set(call.participants.map((participant) => participant.id))
+    return users.filter(
+      (user) =>
+        conversation.memberIds.includes(user.id) &&
+        user.id !== me?.id &&
+        !inCall.has(user.id) &&
+        !isBlocked(user.id) &&
+        user.displayName.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+    )
+  }, [call, conversations, isBlocked, me?.id, query, users])
+
+  useEffect(() => {
+    if (!call) {
+      setAddOpen(false)
+      setSelected([])
+      setQuery('')
+    }
+  }, [call])
+
+  useEffect(() => {
+    const element = localVideoRef.current
+    if (element) {
+      element.srcObject = localStream
+      void element.play().catch(() => undefined)
+    }
+  }, [localStream])
+
+  useEffect(() => {
+    Object.entries(remoteVideoRefs.current).forEach(([id, element]) => {
+      if (!element) return
+      element.srcObject = remoteStreams[id] ?? null
+      element.muted = false
+      void element.play().catch(() => undefined)
+    })
+    // Sesli aramada video kutusu olmadığından uzak akış için ayrı <audio> gerekir.
+    Object.entries(remoteAudioRefs.current).forEach(([id, element]) => {
+      if (!element) return
+      element.srcObject = remoteStreams[id] ?? null
+      element.muted = false
+      element.volume = 1
+      void element.play().catch(() => undefined)
+    })
+  }, [remoteStreams, call?.participants])
+
+  useEffect(() => {
+    if (call?.status === 'active') void setSpeakerphone(speakerEnabled)
+  }, [call?.status, speakerEnabled])
+
+  const attachRemoteAudio = (id: string, element: HTMLAudioElement | null) => {
+    if (!element) return
+    remoteAudioRefs.current[id] = element
+    const stream = remoteStreams[id]
+    if (stream && element.srcObject !== stream) {
+      element.srcObject = stream
+      element.muted = false
+      element.volume = 1
+    }
+    void element.play().catch(() => undefined)
+  }
+
+  if (!call) {
+    if (!error) return null
+    return (
+      <div className="fixed bottom-4 left-1/2 z-[80] flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-rose-500/40 bg-surface px-4 py-3 text-sm shadow-card">
+        <span className="text-rose-500">
+          {t(`callErrors.${error}`, { defaultValue: t(`call.${error}`, { defaultValue: error }) })}
+        </span>
+        <button type="button" className="icon-btn" onClick={clearError} aria-label={t('common.close')}>
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+    )
+  }
+
+  const incoming = call.status === 'incoming'
+  const ringing = call.status === 'ringing'
+  const outgoing = call.status === 'outgoing' || ringing
+  const caller = call.participants.find((participant) => participant.id === call.initiatorId)
+  const selfId = me?.id ?? ''
+
+  const statusLabel = incoming
+    ? t(call.kind === 'video' ? 'call.incomingVideo' : 'call.incomingAudio')
+    : ringing
+      ? t('call.ringing')
+      : outgoing
+        ? t('call.calling')
+        : t('call.connected')
+
+  const renderTile = (participant: CallParticipant) => {
+    const isSelf = participant.id === selfId
+    const stream = isSelf ? localStream : remoteStreams[participant.id]
+    const hasVideo = call.kind === 'video' && Boolean(stream?.getVideoTracks().length)
+    const connected = participant.connection === 'connected'
+    return (
+      <div
+        key={participant.id}
+        className={cn(
+          'relative flex min-h-[170px] items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-slate-900/80 sm:min-h-[220px]',
+          connected && 'ring-1 ring-brand/40',
+        )}
+      >
+        {hasVideo ? (
+          <video
+            ref={(element) => {
+              if (isSelf) localVideoRef.current = element
+              else remoteVideoRefs.current[participant.id] = element
+            }}
+            autoPlay
+            playsInline
+            muted
+            onCanPlay={() => {
+              const element = isSelf ? localVideoRef.current : remoteVideoRefs.current[participant.id]
+              if (element) void element.play().catch(() => undefined)
+            }}
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <div className="flex flex-col items-center gap-2 px-3 text-center">
+            <Avatar src={participant.avatarUrl} name={participant.name} size="xl" online={connected} />
+            <span className="max-w-[150px] truncate text-sm font-semibold text-white">
+              {isSelf ? `${participant.name} (${t('chat.you')})` : participant.name}
+            </span>
+            <span className="text-[11px] text-white/60">
+              {participant.muted
+                ? t('call.muted')
+                : participant.connection === 'connected'
+                  ? t('call.connected')
+                  : participant.connection === 'declined'
+                    ? t('call.declined')
+                    : t('call.connecting')}
+            </span>
+          </div>
+        )}
+        {hasVideo && (
+          <div className="absolute bottom-2 left-2 flex items-center gap-1.5 rounded-full bg-black/50 px-2.5 py-1 text-[11px] text-white">
+            {participant.muted && <MicOff className="h-3 w-3" />}
+            {isSelf ? `${participant.name} (${t('chat.you')})` : participant.name}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="fixed inset-0 z-[70] flex flex-col bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-white">
+      <header className="safe-top flex items-center gap-3 border-b border-white/10 px-4 py-3 sm:px-6">
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-gradient font-black">K</div>
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-sm font-bold sm:text-base">
+            {incoming ? caller?.name ?? t('common.unknownUser') : call.isGroup ? t('call.groupTitle') : t(call.kind === 'video' ? 'call.videoTitle' : 'call.audioTitle')}
+          </h2>
+          <p className="flex items-center gap-1.5 text-xs text-white/60">
+            {incoming && <PhoneIncoming className="h-3.5 w-3.5" />}
+            {statusLabel}
+            {call.status === 'active' && <span className="tabular-nums">· {clock(elapsed)}</span>}
+          </p>
+        </div>
+        {call.isGroup && (
+          <span className="rounded-full bg-white/10 px-2.5 py-1 text-[11px]">{call.participants.length} {t('common.members')}</span>
+        )}
+      </header>
+
+      {incoming ? (
+        <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+          <Avatar src={caller?.avatarUrl} name={caller?.name ?? 'K'} size="xl" />
+          <h3 className="mt-5 text-2xl font-bold">{caller?.name ?? t('common.unknownUser')}</h3>
+          <p className="mt-2 text-sm text-white/60">{t('call.incomingDesc')}</p>
+          <div className="mt-9 flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => void declineCall()}
+              className="flex h-16 w-16 flex-col items-center justify-center gap-1 rounded-full bg-rose-500 text-white shadow-lg transition hover:bg-rose-600"
+              aria-label={t('call.decline')}
+            >
+              <PhoneOff className="h-6 w-6" />
+              <span className="text-[9px]">{t('call.decline')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void acceptCall()}
+              className="flex h-16 w-16 flex-col items-center justify-center gap-1 rounded-full bg-emerald-500 text-white shadow-lg transition hover:bg-emerald-600"
+              aria-label={t('call.accept')}
+            >
+              {call.kind === 'video' ? <Video className="h-6 w-6" /> : <Mic className="h-6 w-6" />}
+              <span className="text-[9px]">{t('call.accept')}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className={cn('grid flex-1 gap-3 overflow-y-auto p-3 sm:p-5', call.participants.length > 2 ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2')}>
+            {call.participants.map(renderTile)}
+          </div>
+          {Object.keys(remoteStreams).map((id) => (
+            <audio
+              key={id}
+              ref={(element) => attachRemoteAudio(id, element)}
+              autoPlay
+              playsInline
+              onCanPlay={() => {
+                const element = remoteAudioRefs.current[id]
+                if (element) void element.play().catch(() => undefined)
+              }}
+            />
+          ))}
+          <footer className="safe-bottom flex items-center justify-center gap-3 border-t border-white/10 bg-black/20 px-4 py-5">
+            <button
+              type="button"
+              onClick={toggleMute}
+              className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', muted ? 'bg-white text-slate-900' : 'bg-white/10 hover:bg-white/20')}
+              aria-label={t('call.mute')}
+            >
+              {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+            </button>
+            <button
+              type="button"
+              disabled={call.kind !== 'video'}
+              onClick={toggleVideo}
+              className={cn('flex h-12 w-12 items-center justify-center rounded-full transition disabled:opacity-30', videoEnabled ? 'bg-white/10 hover:bg-white/20' : 'bg-white text-slate-900')}
+              aria-label={t('call.camera')}
+            >
+              {videoEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
+            </button>
+            <button
+              type="button"
+              onClick={toggleSpeaker}
+              className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', speakerEnabled ? 'bg-white/10 hover:bg-white/20' : 'bg-white text-slate-900')}
+              aria-label={t('call.speaker')}
+            >
+              {speakerEnabled ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
+            </button>
+            {call.isGroup && call.status === 'active' && (
+              <button
+                type="button"
+                onClick={() => setAddOpen(true)}
+                className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20"
+                aria-label={t('call.addParticipant')}
+                title={t('call.addParticipant')}
+              >
+                <UserPlus className="h-5 w-5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void endCall()}
+              className="flex h-12 w-16 items-center justify-center rounded-full bg-rose-500 text-white transition hover:bg-rose-600"
+              aria-label={t('call.end')}
+            >
+              <PhoneOff className="h-5 w-5" />
+            </button>
+          </footer>
+
+          {addOpen && (
+            <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4" onMouseDown={() => setAddOpen(false)}>
+              <div
+                className="max-h-[88vh] w-full overflow-hidden rounded-t-3xl border border-line bg-surface text-ink shadow-2xl sm:max-w-md sm:rounded-3xl"
+                onMouseDown={(event) => event.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-line px-5 py-4">
+                  <h3 className="text-base font-bold">{t('call.addParticipantTitle')}</h3>
+                  <button type="button" className="icon-btn" onClick={() => setAddOpen(false)} aria-label={t('common.close')}>
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+                <div className="max-h-[60vh] overflow-y-auto px-5 py-4">
+                  <div className="relative mb-3">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                    <input
+                      className="input pl-9"
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                      placeholder={t('common.search')}
+                      autoFocus
+                    />
+                  </div>
+                  {selected.length > 0 && (
+                    <div className="mb-3 flex flex-wrap gap-1.5">
+                      {selected.map((id) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setSelected((previous) => previous.filter((item) => item !== id))}
+                          className="flex items-center gap-1 rounded-full bg-brand/10 px-2.5 py-1 text-xs font-medium text-brand"
+                        >
+                          {users.find((user) => user.id === id)?.displayName ?? id}
+                          <span className="leading-none">×</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {candidates.length === 0 ? (
+                    <p className="py-8 text-center text-sm text-muted">{t('call.noCandidates')}</p>
+                  ) : (
+                    <div className="space-y-1">
+                      {candidates.map((user) => {
+                        const active = selected.includes(user.id)
+                        return (
+                          <button
+                            key={user.id}
+                            type="button"
+                            onClick={() => setSelected((previous) => (active ? previous.filter((id) => id !== user.id) : [...previous, user.id]))}
+                            className="flex w-full items-center gap-3 rounded-xl p-2 text-left transition hover:bg-hoverbg"
+                          >
+                            <Avatar src={user.avatarUrl} name={user.displayName} size="sm" />
+                            <span className="min-w-0 flex-1 truncate text-sm font-medium">{user.displayName}</span>
+                            <span className={cn('flex h-5 w-5 items-center justify-center rounded-full border', active ? 'border-brand bg-brand text-white' : 'border-line text-muted')}>
+                              {active && <Check className="h-3 w-3" />}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+                <div className="border-t border-line px-5 py-4">
+                  <label className="mb-3 flex items-center gap-2 text-xs text-muted">
+                    <input type="checkbox" checked={addToChat} onChange={(event) => setAddToChat(event.target.checked)} />
+                    {t('call.addToChat')}
+                  </label>
+                  <button
+                    type="button"
+                    disabled={adding || selected.length === 0}
+                    onClick={() => {
+                      setAdding(true)
+                      void addCallParticipants(selected)
+                        .then(async () => {
+                          if (addToChat && call?.isGroup) {
+                            await Promise.all(selected.map((id) => addMember(call.conversationId, id).catch(() => undefined)))
+                          }
+                          show(t('call.participantAdded', { name: selected.map((id) => users.find((user) => user.id === id)?.displayName ?? id).join(', ') }))
+                          setAddOpen(false)
+                          setSelected([])
+                        })
+                        .catch(() => show(t('call.inviteFailed'), 'error'))
+                        .finally(() => setAdding(false))
+                    }}
+                    className="btn-primary w-full"
+                  >
+                    <UserPlus className="h-4 w-4" />
+                    {adding ? t('common.loading') : t('call.addParticipant')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

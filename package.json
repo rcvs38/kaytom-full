@@ -1,0 +1,130 @@
+{
+  "name": "kaytom",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "description": "KAYTOM - Cross-platform messaging application",
+  "author": "KAYTOM",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "cap:add:android": "cap add android",
+    "cap:add:ios": "cap add ios",
+    "cap:sync": "npm run build && cap sync",
+    "cap:android": "npm run cap:sync && cap open android",
+    "cap:ios": "npm run cap:sync && cap open ios",
+    "electron:dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && cross-env ELECTRON_DEV=1 electron .\"",
+    "electron:build": "npm run build && electron-builder",
+    "build:win": "powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1",
+    "build:mac": "npm run build && electron-builder --mac",
+    "build:android": "powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1",
+    "icons": "node scripts/generate-icons.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "firewall:allow": "powershell -ExecutionPolicy Bypass -File scripts/allow-firewall.ps1",
+    "detect:backend": "node scripts/detect-backend.mjs",
+    "audit:secrets": "node scripts/secret-audit.mjs",
+    "tomkay:test": "node server/tomkay/test.js && node scripts/tomkay-interop.mjs",
+    "security:check": "npm run detect:backend && npm run audit:secrets && npm run tomkay:test"
+  },
+  "dependencies": {
+    "@capacitor-community/contacts": "^6.1.1",
+    "@capacitor-community/privacy-screen": "^5.2.1",
+    "@capacitor-community/speech-recognition": "^6.0.1",
+    "@capacitor-community/text-to-speech": "^5.0.0",
+    "@capacitor/app": "^6.0.0",
+    "@capacitor/core": "^6.1.0",
+    "@capacitor/filesystem": "^6.0.0",
+    "@capacitor/geolocation": "^6.1.1",
+    "@capacitor/local-notifications": "^6.0.0",
+    "@capacitor/preferences": "^6.0.0",
+    "@capacitor/share": "^6.0.0",
+    "@capgo/capacitor-native-biometric": "^6.0.0",
+    "@noble/ciphers": "^1.3.0",
+    "@noble/curves": "^1.9.7",
+    "@supabase/supabase-js": "^2.45.0",
+    "capacitor-secure-storage-plugin": "^0.10.0",
+    "i18next": "^23.15.0",
+    "lucide-react": "^0.446.0",
+    "pdf-lib": "^1.17.1",
+    "qrcode.react": "^4.2.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-i18next": "^15.0.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.1.0",
+    "@capacitor/cli": "^6.1.0",
+    "@capacitor/ios": "^6.1.0",
+    "@types/react": "^18.3.5",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.0.0",
+    "cross-env": "^7.0.3",
+    "electron": "^32.0.0",
+    "electron-builder": "^25.0.0",
+    "postcss": "^8.4.45",
+    "tailwindcss": "^3.4.11",
+    "typescript": "^5.5.4",
+    "vite": "^5.4.5",
+    "wait-on": "^8.0.0"
+  },
+  "build": {
+    "appId": "com.kaytom.app",
+    "productName": "KAYTOM",
+    "files": [
+      "dist/**",
+      "electron/**",
+      "server/tomkay/**",
+      "assets/**"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "extraResources": [
+      {
+        "from": "assets/app-icon.ico",
+        "to": "app-icon.ico"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/app-icon.ico",
+      "artifactName": "KAYTOM-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "KAYTOM"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.social-networking",
+      "icon": "assets/app-icon.icns"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Network"
+    }
+  }
+}

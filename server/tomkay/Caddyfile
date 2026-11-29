@@ -1,0 +1,4 @@
+# alanadi.com yerine kendi alan adınız. Caddy otomatik TLS (wss://) sağlar.
+alanadi.com {
+  reverse_proxy tomkay:8080
+}

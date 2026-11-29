@@ -1,0 +1,59 @@
+# KAYTOM — Git'e asla girmeyecek dosyalar
+# ---------------------------------------------------------------------------
+# Bağımlılıklar ve derleme çıktıları
+node_modules/
+dist/
+release/
+build/
+out/
+coverage/
+*.tsbuildinfo
+
+# Yerel ortam / sırlar
+.env
+.env.*
+!.env.example
+secrets/
+**/secrets/
+*.pem
+*.p12
+*.jks
+*.keystore
+keystore.properties
+*service-account*.json
+firebase-adminsdk*.json
+
+# Firebase Android yapılandırması (herhangi bir klasörde)
+google-services.json
+
+# Masaüstü / işletim sistemi
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+
+# iOS Capacitor projesi (bu depoda kaynak takibi yapılmıyor)
+ios/
+
+# Android: kaynak dosyalar izlenir; Gradle/üretim çıktıları ve cihaza özel dosyalar dışarıda
+.gradle/
+local.properties
+captures/
+*.iml
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/app/src/main/res/xml/config.xml
+android/capacitor-cordova-android-plugins/
+android/app/google-services.json
+
+# Paketlenmiş uygulama çıktıları
+*.apk
+*.aab
+*.ipa
+*.exe
+*.msi
