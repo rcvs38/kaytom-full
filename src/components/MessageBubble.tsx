@@ -4,6 +4,7 @@ import { CheckCheck, Copy, Download, FileText, Pause, Play, Reply, Square, Trash
 import { messageStatus, useApp } from '../lib/AppContext'
 import { useChatPrefs } from '../lib/chatPrefs'
 import { envelopePreview, isValidEnvelopeString } from '../lib/crypto'
+import { isOnlyCustomEmoji, stripCustomEmojiTokens } from '../lib/customEmojis'
 import { decryptBody } from '../lib/e2ee'
 import { useMediaUrl } from '../lib/mediaUrl'
 import { detectLanguage, languageVoice } from '../lib/languages'
@@ -12,6 +13,7 @@ import { translateText, type TranslationResult } from '../lib/translate'
 import type { Conversation, Message } from '../lib/types'
 import { cn, downloadUrl, formatBytes, formatDuration, formatTime } from '../lib/utils'
 import { Avatar } from './Avatar'
+import { CustomEmojiText } from './CustomEmojiText'
 import { LocationMessage } from './LocationMessage'
 
 interface Props {
@@ -43,6 +45,7 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
   const mine = message.senderId === me?.id
   const sender = users.find((user) => user.id === message.senderId)
   const replied = messages.find((item) => item.id === message.replyTo)
+  const repliedPreview = replied ? stripCustomEmojiTokens(envelopePreview(replied.body)).trim() : ''
   const status = messageStatus(message, conversation, me?.id ?? '')
   const isDeleted = message.deleted || message.deletedFor?.includes(me?.id ?? '')
 
@@ -186,7 +189,15 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
             >
               <span className="block font-semibold">{replied.senderId === me?.id ? t('chat.you') : sender?.displayName}</span>
               <span className="block truncate opacity-80">
-                {envelopePreview(replied.body) || (replied.kind === 'location' ? t(replied.location?.live ? 'location.liveMessage' : 'location.message') : t('chat.voiceNote'))}
+                {repliedPreview || (replied.kind === 'location'
+                  ? t(replied.location?.live ? 'location.liveMessage' : 'location.message')
+                  : replied.kind === 'image'
+                    ? t('chat.image')
+                    : replied.kind === 'video'
+                      ? t('chat.video')
+                      : replied.kind === 'audio'
+                        ? t('chat.voiceNote')
+                        : t('chat.emoji'))}
               </span>
             </button>
           )}
@@ -276,9 +287,19 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
               {plainBody && (
                 <div>
                   {translated && (
-                    <p className="message-text text-[15px] font-medium leading-relaxed">{translated.text}</p>
+                    <p className="message-text text-[15px] font-medium leading-relaxed">
+                      <CustomEmojiText
+                        text={translated.text}
+                        size={isOnlyCustomEmoji(translated.text) ? 'large' : 'inline'}
+                      />
+                    </p>
                   )}
-                  <p className={cn('message-text', translated ? 'mt-1 text-[11px] opacity-60' : '')}>{plainBody}</p>
+                  <p className={cn('message-text', translated ? 'mt-1 text-[11px] opacity-60' : '')}>
+                    <CustomEmojiText
+                      text={plainBody}
+                      size={isOnlyCustomEmoji(plainBody) ? 'large' : 'inline'}
+                    />
+                  </p>
                   {decrypting && <span className="mt-1 block text-[10px] opacity-60">🔓 {t('security.decrypting')}</span>}
                   {decryptFailed && <span className="mt-1 block text-[10px] opacity-60">🔒 {t('security.decryptFailed')}</span>}
                   {translated && (

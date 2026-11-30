@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Camera, FileText, MapPin, Mic, Paperclip, Radio, Send, Smile, Video, X } from 'lucide-react'
 import { useApp } from '../lib/AppContext'
 import { audioDiagnostics, RecordingError, VoiceRecorder, type RecordingResult } from '../lib/audio'
 import { useChatPrefs } from '../lib/chatPrefs'
+import { CUSTOM_EMOJI_PACKS } from '../lib/customEmojis'
 import { detectLanguage, languageVoice } from '../lib/languages'
 import { LocationError } from '../lib/location'
 import { acceptAttribute, isFileTypeAllowed } from '../lib/settings'
@@ -32,6 +33,9 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
   const [draft, setDraft] = useState<MessageDraft | null>(null)
   const [attachedFile, setAttachedFile] = useState<File | null>(null)
   const [emojiOpen, setEmojiOpen] = useState(false)
+  const [emojiPack, setEmojiPack] = useState('unicode')
+  const [emojiQuery, setEmojiQuery] = useState('')
+  const [emojiLimit, setEmojiLimit] = useState(80)
   const [attachOpen, setAttachOpen] = useState(false)
   const [sendingLocation, setSendingLocation] = useState(false)
   const [liveMinutes, setLiveMinutes] = useState(60)
@@ -64,6 +68,9 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
     setDraft(null)
     setAttachedFile(null)
     setEmojiOpen(false)
+    setEmojiPack('unicode')
+    setEmojiQuery('')
+    setEmojiLimit(80)
     setAttachOpen(false)
     setPdfOpen(false)
     setPdfFiles([])
@@ -79,6 +86,29 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
       void stopDictation()
     }
   }, [])
+
+  const activeEmojiPack = useMemo(
+    () => CUSTOM_EMOJI_PACKS.find((pack) => pack.id === emojiPack),
+    [emojiPack],
+  )
+
+  const customEmojiResults = useMemo(() => {
+    if (!activeEmojiPack) return []
+    const query = emojiQuery.trim().toLocaleLowerCase('en')
+    if (!query) return activeEmojiPack.emojis
+    return activeEmojiPack.emojis.filter((emoji) =>
+      emoji.id.includes(query)
+      || emoji.name.toLocaleLowerCase('en').includes(query)
+      || emoji.token.includes(query),
+    )
+  }, [activeEmojiPack, emojiQuery])
+
+  const visibleCustomEmojis = customEmojiResults.slice(0, emojiLimit)
+
+  const insertEmoji = (value: string) => {
+    setText((previous) => previous + value)
+    setTyping(conversationId, true)
+  }
 
   const sendVoice = async (result: RecordingResult | null, body = '') => {
     setSending(true)
@@ -434,20 +464,110 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
       )}
 
       {emojiOpen && (
-        <div className="mb-2 grid grid-cols-10 gap-1 rounded-2xl border border-line bg-surface p-2 shadow-card">
-          {EMOJIS.map((emoji) => (
+        <div className="mb-2 rounded-2xl border border-line bg-surface p-2 shadow-card">
+          <div className="mb-2 flex items-center gap-2">
+            <p className="shrink-0 text-[10px] font-bold uppercase tracking-wide text-muted">{t('chat.emojiPack')}</p>
+            {activeEmojiPack && (
+              <input
+                className="input h-8 min-w-0 flex-1 px-2 py-1 text-xs"
+                value={emojiQuery}
+                onChange={(event) => {
+                  setEmojiQuery(event.target.value)
+                  setEmojiLimit(80)
+                }}
+                placeholder={t('chat.emojiSearch')}
+                aria-label={t('chat.emojiSearch')}
+              />
+            )}
             <button
-              key={emoji}
               type="button"
-              className="rounded-lg p-1 text-xl transition hover:bg-hoverbg"
-              onClick={() => {
-                setText((previous) => previous + emoji)
-                setTyping(conversationId, true)
-              }}
+              className="icon-btn ml-auto h-8 w-8 shrink-0"
+              onClick={() => setEmojiOpen(false)}
+              aria-label={t('common.close')}
             >
-              {emoji}
+              <X className="h-4 w-4" />
             </button>
-          ))}
+          </div>
+          <div className="mb-2 flex gap-1 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => {
+                setEmojiPack('unicode')
+                setEmojiQuery('')
+                setEmojiLimit(80)
+              }}
+              className={cn(
+                'shrink-0 rounded-lg px-2 py-1 text-[11px] font-semibold transition',
+                emojiPack === 'unicode' ? 'bg-brand text-white' : 'bg-hoverbg text-muted hover:text-brand',
+              )}
+            >
+              {t('chat.emojiStandard')}
+            </button>
+            {CUSTOM_EMOJI_PACKS.map((pack) => (
+              <button
+                key={pack.id}
+                type="button"
+                onClick={() => {
+                  setEmojiPack(pack.id)
+                  setEmojiQuery('')
+                  setEmojiLimit(80)
+                }}
+                className={cn(
+                  'shrink-0 rounded-lg px-2 py-1 text-[11px] font-semibold transition',
+                  emojiPack === pack.id ? 'bg-brand text-white' : 'bg-hoverbg text-muted hover:text-brand',
+                )}
+              >
+                {pack.label}
+                <span className={cn('ml-1 text-[9px]', emojiPack === pack.id ? 'text-white/70' : 'text-muted')}>
+                  {pack.emojis.length}
+                </span>
+              </button>
+            ))}
+          </div>
+          {activeEmojiPack ? (
+            <>
+              {visibleCustomEmojis.length > 0 ? (
+                <div className="grid max-h-60 grid-cols-8 gap-1 overflow-y-auto pr-1 sm:grid-cols-10">
+                  {visibleCustomEmojis.map((emoji) => (
+                    <button
+                      key={emoji.token}
+                      type="button"
+                      className="flex aspect-square min-w-0 items-center justify-center rounded-lg p-1 transition hover:bg-hoverbg"
+                      onClick={() => insertEmoji(emoji.token)}
+                      title={`${emoji.name} · ${emoji.packLabel}`}
+                      aria-label={`${emoji.name} (${emoji.packLabel})`}
+                    >
+                      <img src={emoji.src} alt="" className="h-8 w-8 object-contain" loading="lazy" draggable={false} />
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="px-2 py-4 text-center text-xs text-muted">{t('chat.emojiEmpty')}</p>
+              )}
+              {customEmojiResults.length > visibleCustomEmojis.length && (
+                <button
+                  type="button"
+                  className="mt-2 w-full rounded-lg bg-hoverbg px-2 py-1.5 text-[11px] font-semibold text-brand transition hover:bg-hoverbg/80"
+                  onClick={() => setEmojiLimit((limit) => limit + 80)}
+                >
+                  {t('common.more')} ({customEmojiResults.length - visibleCustomEmojis.length})
+                </button>
+              )}
+            </>
+          ) : (
+            <div className="grid grid-cols-10 gap-1">
+              {EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  className="rounded-lg p-1 text-xl transition hover:bg-hoverbg"
+                  onClick={() => insertEmoji(emoji)}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

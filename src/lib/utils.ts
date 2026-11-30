@@ -1,3 +1,4 @@
+import { stripCustomEmojiTokens } from './customEmojis'
 import type { AppUser, Conversation, Message } from './types'
 
 export function cn(...parts: Array<string | false | null | undefined>): string {
@@ -107,7 +108,9 @@ function shortPreview(message: Message, t: (key: string) => string): string {
   if (message.kind === 'file') return `📎 ${t('chat.file')}`
   if (message.kind === 'audio') return `🎙️ ${t('chat.voiceNote')}`
   if (message.kind === 'location') return `📍 ${t(message.location?.live ? 'location.liveMessage' : 'location.message')}`
-  return message.body.length > 60 ? `${message.body.slice(0, 60)}…` : message.body
+  const text = stripCustomEmojiTokens(message.body).trim()
+  if (!text) return `😊 ${t('chat.emoji')}`
+  return text.length > 60 ? `${text.slice(0, 60)}…` : text
 }
 
 export function fileKind(mime: string, name = ''): 'image' | 'video' | 'audio' | 'file' {
