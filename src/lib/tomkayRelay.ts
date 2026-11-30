@@ -496,13 +496,19 @@ async function connect(): Promise<void> {
 /** FCM sinyaliyle uygulama uyandığında geri çekilme süresini atlayıp bağlanır. */
 export function wakeTomkay(): void {
   if (stopped || !identity || !serverUrl) return
+  // Push, çevrimdışı alıcıya ulaşmak için gönderilir. Soket açık veya
+  // açılmakta ise mesaj WebSocket üzerinden gelir; bağlantıyı kesip yeniden
+  // kurmak gereksiz "connecting" titremesi ve zaman aşımı sıfırlaması yaratır.
+  if (socket && socket.readyState <= WebSocket.OPEN) return
+  // Zaten devam eden bir bağlantı denemesi varsa onu sıfırlama; kendi
+  // 45 sn'lik açılış zaman aşımı ve yeniden deneme döngüsü var.
+  if (connectInFlight) return
   if (reconnectTimer !== null) {
     window.clearTimeout(reconnectTimer)
     reconnectTimer = null
   }
   reconnectAttempt = 0
   connectGeneration += 1
-  connectInFlight = false
   clearSocketTimers()
   const old = socket
   socket = null
