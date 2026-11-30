@@ -10,6 +10,11 @@ const ED_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 const MAX_ENV = 3 * 1024 * 1024, MAX_QUEUE = 2000, TTL = 30 * 24 * 3600 * 1000;
 const validId = s => typeof s === 'string' && /^[a-z0-9_.-]{3,64}$/.test(s);
 const validKey = s => typeof s === 'string' && Buffer.from(s, 'base64').length === 32;
+// /health yanitinda gorunur: Render'daki canli sunucunun hangi surumu
+// calistirdigini tek istekle dogrulamak icin artirilir.
+const RELAY_VERSION = '2026-11-30.2';
+const PROTOCOL = 1;
+const STARTED_AT = Date.now();
 
 function start(port, dbFile) {
   let db = { users: {}, queue: {}, fcm: {} };
@@ -30,13 +35,69 @@ function start(port, dbFile) {
     } catch { return false; }
   };
 
-  const server = http.createServer((q, r) => { r.writeHead(q.url === '/health' ? 200 : 404); r.end(q.url === '/health' ? 'ok' : ''); });
-  const wss = new WebSocketServer({ server, maxPayload: MAX_ENV + 4096 });
+  const server = http.createServer((q, r) => {
+    const cors = {
+      'access-control-allow-origin': '*',
+      'access-control-allow-methods': 'GET,HEAD,OPTIONS',
+      'access-control-allow-headers': '*',
+      'cache-control': 'no-store',
+    };
+    if (q.method === 'OPTIONS') { r.writeHead(204, cors); r.end(); return; }
+    if (q.url === '/health' || q.url === '/healthz') {
+      r.writeHead(200, { ...cors, 'content-type': 'application/json; charset=utf-8' });
+      r.end(JSON.stringify({
+        ok: true,
+        service: 'kaytom-tomkay-relay',
+        version: RELAY_VERSION,
+        protocol: PROTOCOL,
+        uptimeSec: Math.round((Date.now() - STARTED_AT) / 1000),
+        clients: wss.clients.size,
+        online: online.size,
+        users: Object.keys(db.users).length,
+        queued: Object.values(db.queue).reduce((n, list) => n + list.length, 0),
+        now: new Date().toISOString(),
+      }));
+      return;
+    }
+    r.writeHead(404, cors); r.end('');
+  });
 
-  wss.on('connection', ws => {
-    ws.nonce = crypto.randomBytes(32); ws.id = null; ws.count = 0;
+  // Render TLS'i kendi reverse-proxy'sinde sonlandirir; container'a duz HTTP
+  // `Upgrade: websocket` istegi gelir. Origin kisitlamasi yoktur: Capacitor
+  // WebView (https://localhost), Electron ve tarayici istemcileri ayni sekilde
+  // kabul edilir. noServer + handleUpgrade, proxy'nin ilettigi basliklari
+  // oldugu gibi korur.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_ENV + 4096, perMessageDeflate: false });
+
+  server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => { /* kapanan soket */ });
+    const origin = req.headers.origin || '-';
+    console.log('[tomkay] upgrade path=' + (req.url || '/') + ' origin=' + origin);
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.origin = origin;
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  server.on('clientError', (err, socket) => { try { socket.destroy(); } catch { /* ignore */ } });
+
+  wss.on('connection', (ws, req) => {
+    ws.nonce = crypto.randomBytes(32); ws.id = null; ws.count = 0; ws.isAlive = true;
+    ws.openedAt = Date.now();
+    ws.remote = (req && req.socket && req.socket.remoteAddress) || '-';
+    ws.on('pong', () => { ws.isAlive = true; });
+    ws.on('error', () => { /* istemci koptu */ });
     const rl = setInterval(() => (ws.count = 0), 1000);
+    console.log('[tomkay] open remote=' + ws.remote + ' origin=' + (ws.origin || '-'));
     send(ws, { t: 'challenge', nonce: ws.nonce.toString('base64') });
+    console.log('[tomkay] challenge sent bytes=32');
+    // Kayit/imza 15 sn icinde tamamlanmazsa soket bosuna acik kalmasin.
+    ws.authTimer = setTimeout(() => {
+      if (ws.id) return;
+      console.warn('[tomkay] auth_timeout remote=' + ws.remote + ' ms=' + (Date.now() - ws.openedAt));
+      try { ws.close(4408, 'auth_timeout'); } catch { /* ignore */ }
+    }, 15000);
+    if (ws.authTimer.unref) ws.authTimer.unref();
 
     ws.on('message', raw => {
       if (++ws.count > 60) return ws.close(4429, 'rate');
@@ -44,20 +105,23 @@ function start(port, dbFile) {
       const err = (code) => send(ws, { t: 'error', code, r: m.r });
 
       if (m.t === 'register') {
-        if (!validId(m.id) || !validKey(m.edPub) || !validKey(m.xPub)) return err('bad_request');
+        if (!validId(m.id) || !validKey(m.edPub) || !validKey(m.xPub)) { console.warn('[tomkay] register bad_request'); return err('bad_request'); }
         const u = db.users[m.id];
-        if (u && (u.edPub !== m.edPub || u.xPub !== m.xPub)) return err('id_taken');
+        if (u && (u.edPub !== m.edPub || u.xPub !== m.xPub)) { console.warn('[tomkay] register id_taken id=' + m.id); err('id_taken'); return ws.close(4003, 'id_taken'); }
         if (!u) { db.users[m.id] = { edPub: m.edPub, xPub: m.xPub, created: Date.now() }; dirty = true; }
+        console.log('[tomkay] register ok id=' + m.id + (u ? ' existing' : ' new'));
         return send(ws, { t: 'registered', id: m.id, r: m.r });
       }
       if (m.t === 'auth') {
         const u = db.users[m.id];
-        if (!u || !verify(u.edPub, ws.nonce, m.sig)) return err('auth_failed');
+        if (!u || !verify(u.edPub, ws.nonce, m.sig)) { console.warn('[tomkay] auth_failed id=' + m.id); err('auth_failed'); return ws.close(4003, 'auth_failed'); }
+        if (ws.authTimer) { clearTimeout(ws.authTimer); ws.authTimer = null; }
         const old = online.get(m.id); if (old && old !== ws) old.close(4000, 'replaced');
         ws.id = m.id; online.set(m.id, ws);
         const q = db.queue[m.id] || [];
         send(ws, { t: 'ready', queued: q.length });
         for (const it of q) send(ws, { t: 'msg', ...it });
+        console.log('[tomkay] auth ok id=' + m.id + ' queued=' + q.length);
         return notify(m.id, true);
       }
       if (!ws.id) return err('not_authenticated');
@@ -96,14 +160,44 @@ function start(port, dbFile) {
         if (i >= 0) { const [it] = q.splice(i, 1); dirty = true; const s = online.get(it.from); if (s) send(s, { t: 'delivered', mid: it.mid, to: ws.id }); }
       }
     });
-    ws.on('close', () => {
+    ws.on('close', (code, reason) => {
       clearInterval(rl);
+      if (ws.authTimer) { clearTimeout(ws.authTimer); ws.authTimer = null; }
       for (const s of watchers.values()) s.delete(ws);
       if (ws.id && online.get(ws.id) === ws) { online.delete(ws.id); notify(ws.id, false); }
+      console.log('[tomkay] close id=' + (ws.id || '-') + ' code=' + code + ' reason=' + String(reason || '').slice(0, 80)
+        + ' ms=' + (Date.now() - ws.openedAt));
     });
   });
-  server.listen(port);
-  return { server, wss, close: () => new Promise(r => { flush(); clearInterval(timer); wss.clients.forEach(c => c.terminate()); wss.close(() => server.close(r)); }) };
+
+  // Render/proxy aradaki baglantiyi sessizce dusurebilir; TCP FIN gelmeden
+  // olu soketleri temizlemek icin ping/pong.
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.isAlive === false) {
+        console.warn('[tomkay] heartbeat timeout id=' + (ws.id || '-'));
+        try { ws.terminate(); } catch { /* ignore */ }
+        continue;
+      }
+      ws.isAlive = false;
+      try { ws.ping(); } catch { /* ignore */ }
+    }
+  }, 30000);
+  heartbeat.unref();
+
+  server.listen(port, () => console.log('[tomkay] relay ' + RELAY_VERSION + ' listening on ' + port + ' health=/health'));
+  return {
+    server,
+    wss,
+    version: RELAY_VERSION,
+    close: () => new Promise(r => {
+      flush();
+      clearInterval(timer);
+      clearInterval(heartbeat);
+      wss.clients.forEach(c => c.terminate());
+      wss.close(() => server.close(r));
+    }),
+  };
 }
 module.exports = { start };
 if (require.main === module) {

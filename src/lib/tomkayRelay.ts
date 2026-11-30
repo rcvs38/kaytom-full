@@ -27,7 +27,7 @@ const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000]
 /** Render cold-start sırasında WebSocket el sıkışması uzun sürebilir. */
 const SOCKET_OPEN_TIMEOUT_MS = 45_000
 /** Soket açıldıktan sonra challenge/ready akışı için üst sınır. */
-const AUTH_READY_TIMEOUT_MS = 20_000
+const AUTH_READY_TIMEOUT_MS = 10_000
 /** Uyuyan Render servisini WebSocket'ten önce uyandıran HTTP isteği. */
 const WAKE_TIMEOUT_MS = 8_000
 /** Son başarılı bağlantıdan bu kadar süre geçtiyse sunucu uyumuş olabilir. */
@@ -76,6 +76,8 @@ let connectInFlight = false
 let connectGeneration = 0
 let lastReadyAt = 0
 let lastWakeAt = 0
+let inboundFrameCount = 0
+let lastSocketOpenedAt = 0
 let startedPhone = ''
 const MAX_OUTBOUND = 50
 
@@ -154,15 +156,18 @@ export function setStoredTomkayServerUrl(value: string): void {
 export function normalizeTomkayServerUrl(value: string): string {
   const raw = value.trim()
   if (!raw) return ''
-  // Kullanıcı/rapor kaydından gelebilen bozuk "wss://://host" veya
-  // "wss:///host" biçimlerini onar; aksi halde geçerli varsayılana düşer.
-  const trimmed = raw
-    .replace(/^(wss?|https?):\/\/:\/\//i, '$1://')
-    .replace(/^(wss?|https?):\/\/\//i, '$1://')
+  // Bozuk şema ("wss://://host", "wss:///host") ONARILMAZ. Eski kod bunu
+  // "wss://host" yapıyordu; "wss://://onrender.com" böylece Render'ın tanıtım
+  // sitesine bağlanıyor ve el sıkışması hiç tamamlanmıyordu. Geçersiz sayıp
+  // gömülü varsayılan röleye düşmek tek doğru davranış.
+  if (/^[a-z][a-z0-9+.-]*:\/\/[\/:]/i.test(raw)) return ''
   try {
-    const parsed = new URL(trimmed)
+    const parsed = new URL(raw)
     if (['http:', 'https:'].includes(parsed.protocol)) parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:'
     if (!['ws:', 'wss:'].includes(parsed.protocol) || !parsed.hostname) return ''
+    // Çıplak "onrender.com" röle değil, Render'ın kendi sitesidir. Röle
+    // "kaytom-tomkay-relay.onrender.com" alt alan adındadır.
+    if (parsed.hostname.toLowerCase() === 'onrender.com') return ''
     parsed.pathname = parsed.pathname.replace(/\/$/, '')
     parsed.search = ''
     parsed.hash = ''
@@ -280,7 +285,29 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
   try {
     message = JSON.parse(event.data)
   } catch {
+    inboundFrameCount += 1
+    emitDiagnostic('frame', {
+      type: 'invalid_json',
+      first: inboundFrameCount === 1,
+      bytes: typeof event.data === 'string' ? event.data.length : 0,
+      preview: typeof event.data === 'string' ? event.data.slice(0, 120) : '',
+      server: serverUrl,
+    })
     return
+  }
+  inboundFrameCount += 1
+  const frameType = typeof message?.t === 'string' ? message.t : 'unknown'
+  // El sıkışması görünür olsun: ilk frame türü, challenge/registered/error
+  // sırası ve beklenmeyen yanıtlar tanılama kaydına yazılır.
+  if (status !== 'online' || frameType !== 'msg') {
+    emitDiagnostic('frame', {
+      type: frameType,
+      first: inboundFrameCount === 1,
+      count: inboundFrameCount,
+      request: typeof message?.r === 'number' ? message.r : null,
+      code: typeof message?.code === 'string' ? message.code : '',
+      server: serverUrl,
+    })
   }
   if (typeof message?.r === 'number' && pending.has(message.r)) {
     const resolve = pending.get(message.r)
@@ -288,16 +315,67 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
     resolve?.(message)
   }
 
-  if (message?.t === 'challenge' && identity) {
-    const nonce = Uint8Array.from(atob(message.nonce), (char) => char.charCodeAt(0))
-    const sig = signTomkayChallenge(identity, nonce)
-    await request({
-      t: 'register',
-      id: identity.id,
-      edPub: btoa(String.fromCharCode(...identity.edPub)),
-      xPub: btoa(String.fromCharCode(...identity.xPub)),
+  // Sunucu kayıt/imza doğrulamasını reddederse eski kod bunu yalnızca
+  // "request" sözüne bırakıyordu; istemci "connecting" durumunda asılı
+  // kalıyordu. Şimdi açıkça loglanır ve soket kapatılıp yeniden bağlanılır.
+  if (message?.t === 'error') {
+    const code = String(message.code ?? 'unknown')
+    emitDiagnostic('server_error', {
+      code,
+      request: typeof message.r === 'number' ? message.r : null,
+      server: serverUrl,
+      state: status,
     })
-    send({ t: 'auth', id: identity.id, sig })
+    if (['auth_failed', 'id_taken', 'bad_request', 'unknown_type'].includes(code)) {
+      emitDiagnostic('handshake_failed', { code, server: serverUrl })
+      clearSocketTimers()
+      const current = socket
+      socket = null
+      if (current) {
+        try { current.close(4002, `handshake_${code}`) } catch { /* ignore */ }
+      }
+      if (!stopped) {
+        setStatus('offline')
+        scheduleReconnect()
+      }
+    }
+    return
+  }
+
+  if (message?.t === 'challenge' && identity) {
+    try {
+      const nonce = Uint8Array.from(atob(message.nonce), (char) => char.charCodeAt(0))
+      const sig = signTomkayChallenge(identity, nonce)
+      const registered = await request({
+        t: 'register',
+        id: identity.id,
+        edPub: btoa(String.fromCharCode(...identity.edPub)),
+        xPub: btoa(String.fromCharCode(...identity.xPub)),
+      })
+      emitDiagnostic('register', {
+        response: String(registered?.t ?? 'none'),
+        code: String(registered?.code ?? ''),
+        nonceBytes: nonce.length,
+        server: serverUrl,
+      })
+      send({ t: 'auth', id: identity.id, sig })
+      emitDiagnostic('auth_sent', { id: identity.id, server: serverUrl })
+    } catch (error) {
+      emitDiagnostic('challenge_failed', { error: String(error), server: serverUrl })
+      const current = socket
+      socket = null
+      if (current) {
+        try { current.close(4003, 'challenge_failed') } catch { /* ignore */ }
+      }
+      if (!stopped) {
+        setStatus('offline')
+        scheduleReconnect()
+      }
+    }
+    return
+  }
+  if (message?.t === 'challenge' && !identity) {
+    emitDiagnostic('challenge_without_identity', { server: serverUrl })
     return
   }
 
@@ -401,10 +479,13 @@ async function wakeServer(url: string): Promise<void> {
 
 async function connect(): Promise<void> {
   if (!identity || !serverUrl || connectInFlight) return
+  // Açık veya açılmakta olan bir soket varken ikinci bağlantı kurma.
+  if (socket && socket.readyState <= WebSocket.OPEN) return
   stopped = false
   const generation = ++connectGeneration
   connectInFlight = true
   setStatus('connecting')
+  inboundFrameCount = 0
   const shouldWake =
     Date.now() - lastReadyAt > WAKE_FRESH_MS && Date.now() - lastWakeAt > WAKE_RETRY_MS
   emitDiagnostic('connect', { server: serverUrl, attempt: reconnectAttempt, wake: shouldWake })
@@ -436,17 +517,23 @@ async function connect(): Promise<void> {
 
     ws.onopen = () => {
       opened = true
+      lastSocketOpenedAt = Date.now()
       if (openTimer !== null) window.clearTimeout(openTimer)
       openTimer = null
-      emitDiagnostic('open', { server: serverUrl })
+      emitDiagnostic('open', {
+        server: serverUrl,
+        readyState: ws.readyState,
+        protocol: ws.protocol,
+      })
       // Sunucu challenge gönderse bile auth/ready el sıkışması yarıda
-      // kalabilir; bu durumda connecting'de asılı kalmak yerine yeniden dene.
+      // kalabilir; 10 sn içinde online olunamazsa soketi kapatıp yeniden dene.
       readyTimer = window.setTimeout(() => {
         if (socket !== ws || status === 'online') return
         emitDiagnostic('ready_timeout', {
           server: serverUrl,
           timeoutMs: AUTH_READY_TIMEOUT_MS,
           state: status,
+          frames: inboundFrameCount,
         })
         clearSocketTimers()
         try { ws.close(4001, 'ready_timeout') } catch { /* ignore */ }
@@ -462,6 +549,8 @@ async function connect(): Promise<void> {
         code: event.code,
         reason: event.reason || '',
         wasClean: event.wasClean,
+        frames: inboundFrameCount,
+        durationMs: lastSocketOpenedAt > 0 ? Date.now() - lastSocketOpenedAt : null,
         server: serverUrl,
       })
       pending.forEach((resolve) => resolve({ t: 'error', code: 'closed' }))

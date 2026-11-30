@@ -2,7 +2,9 @@
  * İnternet sinyali: herkese açık MQTT üzerinden KAYTOM arama sinyalleri.
  *
  * - Mobil operatörler standart dışı WSS portlarını engelleyebildiği için tüm
- *   broker'lara aynı anda bağlanılır; ilk CONNACK dönen aktif soket olur.
+ *   broker'lara aynı anda bağlanılır. Erişilebilen her broker havuza alınır,
+ *   hepsine abone olunur ve yayınlar hepsine birden gönderilir; böylece iki
+ *   cihaz farklı bir broker'da olsa bile ortak broker üzerinden buluşurlar.
  * - Wi-Fi/mobil veri geçişinde soket beklemeden yeniden kurulur, kuyruk
  *   korunur ve yeni ağ üzerinden hemen gönderilir.
  * - Sinyaller AES-GCM ile şifrelenir; broker yalnızca hash'lenmiş alıcı
@@ -85,27 +87,41 @@ interface BrokerAttempt {
   settled: boolean
 }
 
-let socket: WebSocket | null = null
-let activeBrokerUrl = ''
+/**
+ * Tek bir broker bağlantısı. Cihazlar farklı broker'lara düştüğünde
+ * sinyaller birbirine ulaşmıyordu; bu yüzden her cihaz erişebildiği TÜM
+ * broker'lara bağlanır, hepsine abone olur ve hepsine yayın yapar.
+ */
+interface BrokerLink {
+  url: string
+  ws: WebSocket
+  incoming: Uint8Array
+  connected: boolean
+  subscribeTimer: number | null
+  pingTimer: number | null
+  pingSentAt: number | null
+  retryTimer: number | null
+}
+
 let identity: InternetIdentity | null = null
 let deliver: ((row: any) => void) | null = null
 let inboxTopics: string[] = []
-let connected = false
 let stopped = true
 let connecting = false
 let connectionGeneration = 0
 let attempts: BrokerAttempt[] = []
+let links = new Map<string, BrokerLink>()
+const reopenTimers = new Map<string, number>()
 let reconnectTimer: number | null = null
-let subscribeTimer: number | null = null
-let pingTimer: number | null = null
-let incoming: Uint8Array = new Uint8Array(0)
 let packetId = 1
 let queue: QueuedPublish[] = []
 let encryptionKey: CryptoKey | null = null
 let networkListenerAttached = false
-let pingSentAt: number | null = null
 let lastNetworkSignature = ''
 let networkLostTimer: number | null = null
+/** Aynı sinyal birden çok broker'dan gelebilir; `row.id` ile tekilleştirilir. */
+const seenRows = new Map<string, number>()
+const SEEN_ROW_TTL_MS = 120_000
 /** Ağ koptuğunda yeni ağın gelmesi için kısa bekleme; anında iki kez bağlanmayı önler. */
 const NETWORK_LOST_GRACE_MS = 1_200
 
@@ -218,29 +234,25 @@ function nextPacketId(): number {
   return id
 }
 
-/** Promise.any mantığı; hedef ES2020 olduğu için yerel uygulama kullanılır. */
-function firstSuccessful<T>(promises: Promise<T>[]): Promise<T> {
-  if (promises.length === 0) return Promise.reject(new Error('no broker'))
-  return new Promise<T>((resolve, reject) => {
-    let settled = false
-    let failures = 0
-    promises.forEach((promise) => {
-      promise.then(
-        (value) => {
-          if (settled) return
-          settled = true
-          resolve(value)
-        },
-        () => {
-          failures += 1
-          if (failures === promises.length && !settled) {
-            settled = true
-            reject(new Error('all brokers failed'))
-          }
-        },
-      )
-    })
-  })
+/** Tam MQTT frame'lerini ayırır, eksik baytları bir sonraki parçaya bırakır. */
+function parseFrames(
+  chunk: Uint8Array,
+  onFrame: (frame: Uint8Array) => void,
+  previous: Uint8Array,
+): Uint8Array {
+  const merged = new Uint8Array(previous.length + chunk.length)
+  merged.set(previous)
+  merged.set(chunk, previous.length)
+  let buffer = merged
+  while (buffer.length >= 2) {
+    const parsed = readRemainingLength(buffer, 1)
+    const total = parsed.next + parsed.value
+    if (buffer.length < total) break
+    const frame = buffer.slice(0, total)
+    buffer = buffer.slice(total)
+    onFrame(frame)
+  }
+  return buffer
 }
 
 function readMessageData(data: unknown, onBytes: (bytes: Uint8Array) => void): void {
@@ -255,23 +267,6 @@ function readMessageData(data: unknown, onBytes: (bytes: Uint8Array) => void): v
   if (typeof Blob !== 'undefined' && data instanceof Blob) {
     void data.arrayBuffer().then((buffer) => onBytes(new Uint8Array(buffer)))
   }
-}
-
-/** Tam MQTT frame'lerini ayırır, eksik baytları bir sonraki parçaya bırakır. */
-function parseFrames(chunk: Uint8Array, onFrame: (frame: Uint8Array) => void): Uint8Array {
-  const merged = new Uint8Array(incoming.length + chunk.length)
-  merged.set(incoming)
-  merged.set(chunk, incoming.length)
-  let buffer = merged
-  while (buffer.length >= 2) {
-    const parsed = readRemainingLength(buffer, 1)
-    const total = parsed.next + parsed.value
-    if (buffer.length < total) break
-    const frame = buffer.slice(0, total)
-    buffer = buffer.slice(total)
-    onFrame(frame)
-  }
-  return buffer
 }
 
 async function hashText(value: string): Promise<string> {
@@ -330,34 +325,73 @@ function sendConnectTo(target: WebSocket): void {
   target.send(buildPacket(0x10, body))
 }
 
+function connectedLinks(): BrokerLink[] {
+  return [...links.values()].filter((link) => link.connected && link.ws.readyState === WebSocket.OPEN)
+}
+
+function activeBrokerLabel(): string {
+  const urls = connectedLinks().map((link) => link.url)
+  return urls.length > 0 ? urls.join('|') : [...links.keys()].join('|')
+}
+
+/** Broker'lardan aynı sinyal birden çok kez gelebilir; `row.id` ile ayıklar. */
+function isDuplicateRow(row: any): boolean {
+  const key = String(row?.id ?? '')
+  if (!key) return false
+  const now = Date.now()
+  for (const [id, at] of seenRows) {
+    if (now - at <= SEEN_ROW_TTL_MS) break
+    seenRows.delete(id)
+  }
+  if (seenRows.has(key)) return true
+  seenRows.set(key, now)
+  if (seenRows.size > 500) {
+    const oldest = seenRows.keys().next().value
+    if (oldest) seenRows.delete(oldest)
+  }
+  return false
+}
+
 function sendSubscribe(): void {
-  if (!socket || socket.readyState !== WebSocket.OPEN || inboxTopics.length === 0) return
+  links.forEach(subscribeLink)
+}
+
+/** Tek bir broker'a abonelik gönderir; CONNACK sonrası çağrılır. */
+function subscribeLink(link: BrokerLink): void {
+  if (link.ws.readyState !== WebSocket.OPEN || inboxTopics.length === 0) return
   const id = nextPacketId()
   const body: number[] = [id >> 8, id & 0xff]
   inboxTopics.forEach((topic) => body.push(...utf8(topic), 1))
-  socket.send(buildPacket(0x82, body))
-  debug('SUBSCRIBE', { broker: activeBrokerUrl, topics: inboxTopics.length, packetId: id })
+  link.ws.send(buildPacket(0x82, body))
+  debug('SUBSCRIBE', { broker: link.url, topics: inboxTopics.length, packetId: id })
 }
 
 function sendPublish(topic: string, payload: Uint8Array): void {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return
-  const id = nextPacketId()
-  const body = [...utf8(topic), id >> 8, id & 0xff, ...payload]
-  socket.send(buildPacket(0x32, body))
+  // Aynı paket erişilebilen HER broker'a gider. İki cihaz farklı bir broker'ı
+  // aktif seçse bile ortak tek bir broker üzerinden buluşurlar.
+  connectedLinks().forEach((link) => {
+    const id = nextPacketId()
+    const body = [...utf8(topic), id >> 8, id & 0xff, ...payload]
+    try {
+      link.ws.send(buildPacket(0x32, body))
+    } catch {
+      /* link kapanmakta */
+    }
+  })
 }
 
 function flushQueue(): void {
-  if (!connected) return
+  if (connectedLinks().length === 0) return
   const now = Date.now()
   const pending = queue.filter((item) => now - item.createdAt <= QUEUE_TTL_MS)
   queue = []
   pending.forEach((item) => {
-    signalLog('FLUSH', item.row, { broker: activeBrokerUrl })
+    signalLog('FLUSH', item.row, { broker: activeBrokerLabel() })
     sendPublish(item.topic, item.payload)
   })
 }
 
-async function handlePublish(frame: Uint8Array): Promise<void> {
+async function handlePublish(frame: Uint8Array, link: BrokerLink): Promise<void> {
   const qos = (frame[0] >> 1) & 0x03
   // Remaining Length değişken uzunluklu olduğu için topic başlığı sabit 2.
   // bayttan okunamaz; şifreli yük 127 baytı geçtiğinde eski ayrıştırıcı
@@ -374,47 +408,58 @@ async function handlePublish(frame: Uint8Array): Promise<void> {
   if (qos === 1 && offset + 2 <= frame.length) {
     const id = (frame[offset] << 8) | frame[offset + 1]
     offset += 2
-    socket?.send(buildPacket(0x40, [id >> 8, id & 0xff]))
+    if (link.ws.readyState === WebSocket.OPEN) {
+      link.ws.send(buildPacket(0x40, [id >> 8, id & 0xff]))
+    }
   }
   const row = await decryptRow(frame.slice(offset))
-  if (!row || !identity) return
-  signalLog('RX', row, { broker: activeBrokerUrl, topic })
+  if (!row || !identity) {
+    if (identity) {
+      emitDiagnostic({ event: 'DECRYPT_FAILED', broker: link.url, topic, bytes: frame.length - offset })
+    }
+    return
+  }
+  // Aynı sinyal her broker'dan ayrı ayrı gelir; alıcıya bir kez teslim edilir.
+  if (isDuplicateRow(row)) return
+  signalLog('RX', row, { broker: link.url, topic })
   // Kanal, numaranın hash'inden türetildiği için receiver_id farklı olsa bile
   // (örneğin tek tıkla açılan yerel hesap) bize gelen sinyal teslim edilir.
   if (row.sender_id === identity.id) return
   deliver?.(row)
 }
 
-function handleFrame(frame: Uint8Array): void {
+function handleFrame(frame: Uint8Array, link: BrokerLink): void {
   if (frame.length === 0) return
   const type = frame[0] >> 4
-  // CONNACK, paralel bağlantı denemesi tarafından zaten doğrulandı.
+  // CONNACK, bağlantı kurulurken zaten doğrulandı.
   if (type === 2 || type === 4) return
   if (type === 9) {
-    if (subscribeTimer !== null) window.clearTimeout(subscribeTimer)
-    subscribeTimer = null
-    if (!connected) debug('READY', { broker: activeBrokerUrl })
-    connected = true
-    flushQueue()
-    return
-  }
-  if (type === 13) {
-    if (pingSentAt !== null) {
-      emitDiagnostic({
-        event: 'PING',
-        broker: activeBrokerUrl,
-        latencyMs: Date.now() - pingSentAt,
-      })
-      pingSentAt = null
+    if (link.subscribeTimer !== null) window.clearTimeout(link.subscribeTimer)
+    link.subscribeTimer = null
+    if (!link.connected) {
+      link.connected = true
+      debug('READY', { broker: link.url, brokers: connectedLinks().length })
+      flushQueue()
     }
     return
   }
-  if (type === 3) void handlePublish(frame)
+  if (type === 13) {
+    if (link.pingSentAt !== null) {
+      emitDiagnostic({
+        event: 'PING',
+        broker: link.url,
+        latencyMs: Date.now() - link.pingSentAt,
+      })
+      link.pingSentAt = null
+    }
+    return
+  }
+  if (type === 3) void handlePublish(frame, link)
 }
 
-function onMessage(event: MessageEvent): void {
+function onMessage(event: MessageEvent, link: BrokerLink): void {
   readMessageData(event.data, (bytes) => {
-    parseFrames(bytes, handleFrame)
+    link.incoming = parseFrames(bytes, (frame) => handleFrame(frame, link), link.incoming)
   })
 }
 
@@ -437,11 +482,34 @@ function closeAttempts(except?: BrokerAttempt): void {
 
 function clearTimers(): void {
   if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
-  if (subscribeTimer !== null) window.clearTimeout(subscribeTimer)
-  if (pingTimer !== null) window.clearInterval(pingTimer)
   reconnectTimer = null
-  subscribeTimer = null
-  pingTimer = null
+}
+
+/** Bir broker bağlantısını ve kendi zamanlayıcılarını kapatır. */
+function closeLink(link: BrokerLink): void {
+  if (link.subscribeTimer !== null) window.clearTimeout(link.subscribeTimer)
+  if (link.pingTimer !== null) window.clearInterval(link.pingTimer)
+  if (link.retryTimer !== null) window.clearTimeout(link.retryTimer)
+  link.subscribeTimer = null
+  link.pingTimer = null
+  link.retryTimer = null
+  links.delete(link.url)
+  try {
+    link.ws.close()
+  } catch {
+    /* zaten kapalı */
+  }
+}
+
+function closeLinks(): void {
+  clearReopenTimers()
+  Array.from(links.values()).forEach(closeLink)
+  links = new Map()
+}
+
+function clearReopenTimers(): void {
+  reopenTimers.forEach((timer) => window.clearTimeout(timer))
+  reopenTimers.clear()
 }
 
 function scheduleReconnect(delay = 4_000 + Math.random() * 3_000): void {
@@ -477,6 +545,8 @@ function openBroker(url: string, generation: number): Promise<BrokerAttempt> {
       attempt.settled = true
       if (attempt.timer !== null) window.clearTimeout(attempt.timer)
       attempt.timer = null
+      const index = attempts.indexOf(attempt)
+      if (index >= 0) attempts.splice(index, 1)
       debug('BROKER_FAILED', { url, reason })
       try {
         ws.close()
@@ -501,8 +571,6 @@ function openBroker(url: string, generation: number): Promise<BrokerAttempt> {
     ws.onmessage = (event) => {
       readMessageData(event.data, (bytes) => {
         if (attempt.settled || generation !== connectionGeneration) return
-        const previousIncoming = incoming
-        incoming = new Uint8Array(0)
         attempt.buffer = parseFrames(bytes, (frame) => {
           if (frame[0] >> 4 !== 2) return
           if (frame.length >= 4 && frame[3] !== 0) {
@@ -513,88 +581,112 @@ function openBroker(url: string, generation: number): Promise<BrokerAttempt> {
           attempt.settled = true
           if (attempt.timer !== null) window.clearTimeout(attempt.timer)
           attempt.timer = null
+          const index = attempts.indexOf(attempt)
+          if (index >= 0) attempts.splice(index, 1)
           debug('BROKER_CONNACK', { url })
           resolve(attempt)
-        })
-        incoming = previousIncoming
+        }, attempt.buffer)
       })
     }
   })
 }
 
-function activateAttempt(attempt: BrokerAttempt, generation: number): void {
+/** CONNACK alınmış bir broker'ı havuza ekler ve aboneliği başlatır. */
+function attachLink(attempt: BrokerAttempt, generation: number): void {
   if (stopped || generation !== connectionGeneration) {
     closeAttempt(attempt)
     return
   }
-  closeAttempts(attempt)
+  if (links.has(attempt.url)) {
+    closeAttempt(attempt)
+    return
+  }
   const ws = attempt.ws
-  socket = ws
-  activeBrokerUrl = attempt.url
-  connected = false
-  debug('BROKER_SELECTED', { broker: activeBrokerUrl, candidates: BROKERS.length })
+  const link: BrokerLink = {
+    url: attempt.url,
+    ws,
+    incoming: attempt.buffer,
+    connected: false,
+    subscribeTimer: null,
+    pingTimer: null,
+    pingSentAt: null,
+    retryTimer: null,
+  }
+  links.set(link.url, link)
+  debug('BROKER_SELECTED', { broker: link.url, candidates: BROKERS.length, open: links.size })
 
-  const leftover = attempt.buffer
-  incoming = new Uint8Array(0)
-  subscribeTimer = window.setTimeout(() => {
-    if (!connected && socket === ws) {
-      debug('SUBSCRIBE_TIMEOUT', { broker: activeBrokerUrl })
-      ws.close()
+  link.subscribeTimer = window.setTimeout(() => {
+    if (!link.connected && links.get(link.url) === link) {
+      debug('SUBSCRIBE_TIMEOUT', { broker: link.url })
+      try {
+        ws.close()
+      } catch {
+        /* zaten kapalı */
+      }
     }
   }, SUBSCRIBE_TIMEOUT_MS)
-  if (pingTimer !== null) window.clearInterval(pingTimer)
-  pingTimer = window.setInterval(() => {
-    if (socket?.readyState === WebSocket.OPEN && pingSentAt === null) {
-      pingSentAt = Date.now()
-      socket.send(buildPacket(0xc0, []))
+
+  link.pingTimer = window.setInterval(() => {
+    if (link.connected && ws.readyState === WebSocket.OPEN && link.pingSentAt === null) {
+      link.pingSentAt = Date.now()
+      try {
+        ws.send(buildPacket(0xc0, []))
+      } catch {
+        /* link kapanmakta */
+      }
     }
   }, (KEEPALIVE_SECONDS - 10) * 1000)
 
-  ws.onmessage = onMessage
+  ws.onmessage = (event) => onMessage(event, link)
   ws.onerror = () => {
-    debug('BROKER_ERROR', { broker: activeBrokerUrl })
-    ws.close()
-  }
-  ws.onclose = () => {
-    if (generation !== connectionGeneration) return
-    if (socket === ws) socket = null
-    connected = false
-    activeBrokerUrl = ''
-    pingSentAt = null
-    clearTimers()
-    if (stopped) return
-    scheduleReconnect()
-  }
-
-  if (leftover.length > 0) consume(leftover)
-  sendSubscribe()
-}
-
-function consume(chunk: Uint8Array): void {
-  incoming = parseFrames(chunk, handleFrame)
-}
-
-/** Wi-Fi/mobil veri geçişinde eski soketi beklemeden yeni ağa geçer. */
-function forceReconnect(reason: string): void {
-  if (stopped) return
-  clearNetworkLostTimer()
-  debug('NETWORK_RECONNECT', { reason })
-  pingSentAt = null
-  connectionGeneration += 1
-  connecting = false
-  clearTimers()
-  closeAttempts()
-  const ws = socket
-  socket = null
-  connected = false
-  activeBrokerUrl = ''
-  if (ws) {
+    debug('BROKER_ERROR', { broker: link.url })
     try {
       ws.close()
     } catch {
       /* ignore */
     }
   }
+  ws.onclose = () => {
+    if (links.get(link.url) === link) {
+      closeLink(link)
+      debug('BROKER_CLOSED', { broker: link.url, remaining: links.size })
+    }
+    if (stopped || generation !== connectionGeneration) return
+    if (links.size === 0) scheduleReconnect()
+    else reopenLink(link.url, generation)
+  }
+
+  if (link.incoming.length > 0) {
+    const leftover = link.incoming
+    link.incoming = new Uint8Array(0)
+    link.incoming = parseFrames(new Uint8Array(0), (frame) => handleFrame(frame, link), leftover)
+  }
+  subscribeLink(link)
+}
+
+/** Tek bir broker koptuğunda yalnızca onu yeniden açar; diğerleri açık kalır. */
+function reopenLink(url: string, generation: number): void {
+  if (stopped || generation !== connectionGeneration || links.has(url) || reopenTimers.has(url)) return
+  const timer = window.setTimeout(() => {
+    reopenTimers.delete(url)
+    if (stopped || generation !== connectionGeneration || links.has(url)) return
+    openBroker(url, generation)
+      .then((attempt) => attachLink(attempt, generation))
+      .catch(() => reopenLink(url, generation))
+  }, 3_000 + Math.random() * 2_000)
+  reopenTimers.set(url, timer)
+}
+
+/** Wi-Fi/mobil veri geçişinde eski soketleri beklemeden yeni ağa geçer. */
+function forceReconnect(reason: string): void {
+  if (stopped) return
+  clearNetworkLostTimer()
+  debug('NETWORK_RECONNECT', { reason })
+  connectionGeneration += 1
+  connecting = false
+  clearTimers()
+  closeAttempts()
+  closeLinks()
   void connect()
 }
 
@@ -612,7 +704,7 @@ function handleNetworkEvent(event: Event): void {
     // ağ "available" gelir. Hemen bağlanmak soketi iki kez kurar; kısa bir
     // bekleme yeni ağın imzasıyla tek bir yeniden bağlanma sağlar.
     lastNetworkSignature = ''
-    if (!socket && !connected && attempts.length === 0) {
+    if (links.size === 0 && attempts.length === 0) {
       debug('NETWORK_LOST_IDLE', {})
       return
     }
@@ -636,7 +728,7 @@ function handleNetworkEvent(event: Event): void {
   }
   // Henüz soket kurulmamış ve deneme yoksa mevcut connect zaten güncel ağı
   // hedefliyordur; sadece imzayı kaydet.
-  if (!socket && attempts.length === 0 && !connected) {
+  if (links.size === 0 && attempts.length === 0) {
     lastNetworkSignature = signature
     debug('NETWORK_EVENT_NOTED', { signature })
     return
@@ -659,18 +751,39 @@ function detachNetworkListener(): void {
 }
 
 async function connect(): Promise<void> {
-  if (stopped || !identity || socket || connecting) return
+  if (stopped || !identity || links.size > 0 || connecting) return
   connecting = true
   const generation = ++connectionGeneration
   debug('CONNECT_ALL', { brokers: BROKERS, timeoutMs: CONNECT_TIMEOUT_MS })
+  let opened = 0
+  let settled = 0
   try {
-    const winner = await firstSuccessful(BROKERS.map((url) => openBroker(url, generation)))
-    activateAttempt(winner, generation)
-  } catch {
-    if (!stopped && generation === connectionGeneration) {
-      debug('CONNECT_FAILED', { brokers: BROKERS.length })
-      scheduleReconnect()
-    }
+    // Tüm broker'lara paralel bağlanılır; ilk değil, erişilebilen her broker
+    // havuza alınır. Böylece cihazlar farklı broker seçse bile ortak olan
+    // üzerinden haberleşirler.
+    await Promise.all(
+      BROKERS.map(async (url) => {
+        try {
+          const attempt = await openBroker(url, generation)
+          opened += 1
+          if (stopped || generation !== connectionGeneration) closeAttempt(attempt)
+          else attachLink(attempt, generation)
+        } catch {
+          /* bu broker'a ulaşılamadı; diğerleri yeterli */
+        } finally {
+          settled += 1
+          if (
+            settled === BROKERS.length &&
+            opened === 0 &&
+            !stopped &&
+            generation === connectionGeneration
+          ) {
+            debug('CONNECT_FAILED', { brokers: BROKERS.length })
+            scheduleReconnect()
+          }
+        }
+      }),
+    )
   } finally {
     if (generation === connectionGeneration) connecting = false
   }
@@ -717,25 +830,15 @@ export function stopInternetSignaling(): void {
   connecting = false
   clearTimers()
   closeAttempts()
-  const ws = socket
-  socket = null
-  connected = false
-  activeBrokerUrl = ''
+  closeLinks()
   identity = null
   deliver = null
   inboxTopics = []
-  incoming = new Uint8Array(0)
   queue = []
+  seenRows.clear()
   lastNetworkSignature = ''
   clearNetworkLostTimer()
   detachNetworkListener()
-  if (ws) {
-    try {
-      ws.close()
-    } catch {
-      /* ignore */
-    }
-  }
 }
 
 export async function sendInternetSignal(receiverId: string, row: any, receiverPhone = ''): Promise<void> {
@@ -764,8 +867,8 @@ export async function sendInternetSignal(receiverId: string, row: any, receiverP
     const topic = `${TOPIC_PREFIX}/${await hashText(key)}/${senderHash}`
     if (!topics.includes(topic)) topics.push(topic)
   }
-  signalLog('TX', row, { broker: activeBrokerUrl || 'offline', topics: topics.length })
-  if (!connected) {
+  signalLog('TX', row, { broker: activeBrokerLabel() || 'offline', topics: topics.length })
+  if (connectedLinks().length === 0) {
     topics.forEach((topic) => queue.push({ topic, payload: encrypted, row, createdAt: Date.now() }))
     if (queue.length > 200) queue.splice(0, queue.length - 200)
     signalLog('QUEUE', row, { queued: queue.length })
@@ -775,7 +878,7 @@ export async function sendInternetSignal(receiverId: string, row: any, receiverP
 }
 
 export function isInternetSignalingActive(): boolean {
-  return connected
+  return connectedLinks().length > 0
 }
 
 export { getIceServers, getRtcConfiguration, refreshIceServers } from './iceConfig'
