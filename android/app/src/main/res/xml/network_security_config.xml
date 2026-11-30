@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  KAYTOM ağ güvenliği yapılandırması.
+
+  - wss:// ve https:// bağlantıları (Tomkay bulut rölesi, MQTT broker'ları,
+    TURN) Android sistem CA deposuyla doğrulanır.
+  - Yerel Tomkay rölesi ve LAN geliştirme adresleri için ws:// / http://
+    kullanımına izin verilir; üretim bulut rölesi zaten wss:// üzerindedir.
+  - Trafik arka planda çağrı/sinyal servisi tarafından da kullanılır.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

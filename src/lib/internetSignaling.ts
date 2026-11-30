@@ -15,7 +15,13 @@
  *   kullanıcı kimliği kanalı da dinlenir.
  */
 
-import { NETWORK_CHANGE_EVENT, startNetworkEvents } from './networkInfo'
+import {
+  NETWORK_CHANGE_EVENT,
+  getNetworkSignature,
+  networkChangeSignature,
+  startNetworkEvents,
+  type NetworkChangeInfo,
+} from './networkInfo'
 import { phoneChannel, phoneDigits } from './phone'
 
 /** Kendi WSS broker'ınız varsa (örn. 443) .env ile ekleyebilirsiniz; ilk denenir. */
@@ -98,6 +104,10 @@ let queue: QueuedPublish[] = []
 let encryptionKey: CryptoKey | null = null
 let networkListenerAttached = false
 let pingSentAt: number | null = null
+let lastNetworkSignature = ''
+let networkLostTimer: number | null = null
+/** Ağ koptuğunda yeni ağın gelmesi için kısa bekleme; anında iki kez bağlanmayı önler. */
+const NETWORK_LOST_GRACE_MS = 1_200
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -567,6 +577,7 @@ function consume(chunk: Uint8Array): void {
 /** Wi-Fi/mobil veri geçişinde eski soketi beklemeden yeni ağa geçer. */
 function forceReconnect(reason: string): void {
   if (stopped) return
+  clearNetworkLostTimer()
   debug('NETWORK_RECONNECT', { reason })
   pingSentAt = null
   connectionGeneration += 1
@@ -587,9 +598,50 @@ function forceReconnect(reason: string): void {
   void connect()
 }
 
+function clearNetworkLostTimer(): void {
+  if (networkLostTimer !== null) window.clearTimeout(networkLostTimer)
+  networkLostTimer = null
+}
+
 function handleNetworkEvent(event: Event): void {
-  const detail = (event as CustomEvent).detail
-  debug('NETWORK_EVENT', (detail ?? {}) as Record<string, unknown>)
+  const detail = ((event as CustomEvent).detail ?? {}) as Record<string, unknown>
+  debug('NETWORK_EVENT', detail)
+  const info = detail as NetworkChangeInfo
+  if (info.event === 'lost') {
+    // Wi-Fi -> mobil veri geçişinde önce eski ağ "lost", hemen ardından yeni
+    // ağ "available" gelir. Hemen bağlanmak soketi iki kez kurar; kısa bir
+    // bekleme yeni ağın imzasıyla tek bir yeniden bağlanma sağlar.
+    lastNetworkSignature = ''
+    if (!socket && !connected && attempts.length === 0) {
+      debug('NETWORK_LOST_IDLE', {})
+      return
+    }
+    if (networkLostTimer !== null) return
+    networkLostTimer = window.setTimeout(() => {
+      networkLostTimer = null
+      forceReconnect('network_lost')
+    }, NETWORK_LOST_GRACE_MS)
+    return
+  }
+  if (networkLostTimer !== null) {
+    clearNetworkLostTimer()
+    debug('NETWORK_LOST_CANCELLED', { event: info.event ?? '' })
+  }
+  const signature = networkChangeSignature(info)
+  if (signature === lastNetworkSignature) {
+    // Android'in periyodik onCapabilitiesChanged çağrıları aynı IP/gateway
+    // bilgisiyle gelir. Bunlar bağlantıyı sıfırlamamalı.
+    debug('NETWORK_EVENT_IGNORED', { reason: 'unchanged', signature })
+    return
+  }
+  // Henüz soket kurulmamış ve deneme yoksa mevcut connect zaten güncel ağı
+  // hedefliyordur; sadece imzayı kaydet.
+  if (!socket && attempts.length === 0 && !connected) {
+    lastNetworkSignature = signature
+    debug('NETWORK_EVENT_NOTED', { signature })
+    return
+  }
+  lastNetworkSignature = signature
   forceReconnect('network_changed')
 }
 
@@ -635,6 +687,9 @@ export async function startInternetSignaling(
   const channels = Array.from(new Set([phoneChannel(nextIdentity.phone), nextIdentity.id].filter(Boolean)))
   const hashes = await Promise.all(channels.map((channel) => hashText(channel)))
   inboxTopics = Array.from(new Set(hashes)).map((hash) => `${TOPIC_PREFIX}/${hash}/#`)
+  // Android callback kaydedilir kaydedilmez mevcut ağ için bir olay üretir.
+  // O olayın "değişim" sayılmaması için imzayı önceden doldur.
+  lastNetworkSignature = await getNetworkSignature()
   attachNetworkListener()
   await connect()
 }
@@ -671,6 +726,8 @@ export function stopInternetSignaling(): void {
   inboxTopics = []
   incoming = new Uint8Array(0)
   queue = []
+  lastNetworkSignature = ''
+  clearNetworkLostTimer()
   detachNetworkListener()
   if (ws) {
     try {

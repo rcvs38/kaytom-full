@@ -24,6 +24,16 @@ import { dialCodeFromPhone, phoneDigits, toE164 } from './phone'
 const SERVER_KEY = 'kaytom_tomkay_server_v1'
 const IDENTITY_PREFIX = 'kaytom_tomkay_identity_v1_'
 const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000]
+/** Render cold-start sırasında WebSocket el sıkışması uzun sürebilir. */
+const SOCKET_OPEN_TIMEOUT_MS = 45_000
+/** Soket açıldıktan sonra challenge/ready akışı için üst sınır. */
+const AUTH_READY_TIMEOUT_MS = 20_000
+/** Uyuyan Render servisini WebSocket'ten önce uyandıran HTTP isteği. */
+const WAKE_TIMEOUT_MS = 8_000
+/** Son başarılı bağlantıdan bu kadar süre geçtiyse sunucu uyumuş olabilir. */
+const WAKE_FRESH_MS = 60_000
+/** Başarısız denemelerde her seferinde 8 sn beklememek için uyandırma aralığı. */
+const WAKE_RETRY_MS = 30_000
 
 export const TOMKAY_DIAGNOSTIC_EVENT = 'kaytom:tomkay-diagnostic'
 
@@ -60,6 +70,13 @@ let fcmToken = ''
 const outbound: QueuedSend[] = []
 let retryTimer: number | null = null
 let flushing = false
+let openTimer: number | null = null
+let readyTimer: number | null = null
+let connectInFlight = false
+let connectGeneration = 0
+let lastReadyAt = 0
+let lastWakeAt = 0
+let startedPhone = ''
 const MAX_OUTBOUND = 50
 
 type QueuedSend = {
@@ -135,8 +152,13 @@ export function setStoredTomkayServerUrl(value: string): void {
 }
 
 export function normalizeTomkayServerUrl(value: string): string {
-  const trimmed = value.trim()
-  if (!trimmed) return ''
+  const raw = value.trim()
+  if (!raw) return ''
+  // Kullanıcı/rapor kaydından gelebilen bozuk "wss://://host" veya
+  // "wss:///host" biçimlerini onar; aksi halde geçerli varsayılana düşer.
+  const trimmed = raw
+    .replace(/^(wss?|https?):\/\/:\/\//i, '$1://')
+    .replace(/^(wss?|https?):\/\/\//i, '$1://')
   try {
     const parsed = new URL(trimmed)
     if (['http:', 'https:'].includes(parsed.protocol)) parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -281,6 +303,9 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
 
   if (message?.t === 'ready') {
     reconnectAttempt = 0
+    lastReadyAt = Date.now()
+    if (readyTimer !== null) window.clearTimeout(readyTimer)
+    readyTimer = null
     setStatus('online')
     lastWatchSignature = ''
     if (watchIds.size > 0) {
@@ -322,19 +347,123 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
   }
 }
 
-async function connect(): Promise<void> {
-  if (!identity || !serverUrl) return
-  stopped = false
-  setStatus('connecting')
+function clearSocketTimers(): void {
+  if (openTimer !== null) window.clearTimeout(openTimer)
+  if (readyTimer !== null) window.clearTimeout(readyTimer)
+  openTimer = null
+  readyTimer = null
+}
+
+/** wss://host -> https://host/health; yerel/şifresiz adreslerde uyandırma yapılmaz. */
+function serverWakeUrl(url: string): string {
   try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'wss:' && parsed.protocol !== 'https:') return ''
+    if (['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed.hostname)) return ''
+    return `${parsed.protocol === 'wss:' ? 'https:' : parsed.protocol}//${parsed.host}/health`
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Render gibi uykuya geçen sunucularda WebSocket el sıkışması Cold-start
+ * bitmeden zaman aşımına uğrayabiliyor. Soketten önce /health adresine
+ * istek atarak sunucuyu uyandırır; sonuç ne olursa olsun devam edilir.
+ */
+async function wakeServer(url: string): Promise<void> {
+  const wakeUrl = serverWakeUrl(url)
+  if (!wakeUrl || typeof fetch !== 'function') return
+  const startedAt = Date.now()
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), WAKE_TIMEOUT_MS)
+  emitDiagnostic('WAKE_START', { url: wakeUrl, timeoutMs: WAKE_TIMEOUT_MS })
+  try {
+    await fetch(wakeUrl, {
+      method: 'GET',
+      mode: 'no-cors',
+      cache: 'no-store',
+      credentials: 'omit',
+      signal: controller.signal,
+    })
+    emitDiagnostic('WAKE_OK', { url: wakeUrl, ms: Date.now() - startedAt })
+  } catch (error) {
+    const name = (error as { name?: string } | null)?.name ?? ''
+    emitDiagnostic('WAKE_FAILED', {
+      url: wakeUrl,
+      ms: Date.now() - startedAt,
+      error: name === 'AbortError' ? 'timeout' : String(error),
+    })
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+async function connect(): Promise<void> {
+  if (!identity || !serverUrl || connectInFlight) return
+  stopped = false
+  const generation = ++connectGeneration
+  connectInFlight = true
+  setStatus('connecting')
+  const shouldWake =
+    Date.now() - lastReadyAt > WAKE_FRESH_MS && Date.now() - lastWakeAt > WAKE_RETRY_MS
+  emitDiagnostic('connect', { server: serverUrl, attempt: reconnectAttempt, wake: shouldWake })
+  try {
+    if (shouldWake) {
+      lastWakeAt = Date.now()
+      await wakeServer(serverUrl)
+    }
+    if (stopped || generation !== connectGeneration) return
+
     const ws = new WebSocket(serverUrl)
     socket = ws
+    let opened = false
+
+    openTimer = window.setTimeout(() => {
+      if (opened || socket !== ws) return
+      emitDiagnostic('open_timeout', {
+        server: serverUrl,
+        timeoutMs: SOCKET_OPEN_TIMEOUT_MS,
+        readyState: ws.readyState,
+      })
+      clearSocketTimers()
+      if (socket === ws) socket = null
+      try { ws.close() } catch { /* zaten kapalı */ }
+      if (stopped) return
+      setStatus('offline')
+      scheduleReconnect()
+    }, SOCKET_OPEN_TIMEOUT_MS)
+
+    ws.onopen = () => {
+      opened = true
+      if (openTimer !== null) window.clearTimeout(openTimer)
+      openTimer = null
+      emitDiagnostic('open', { server: serverUrl })
+      // Sunucu challenge gönderse bile auth/ready el sıkışması yarıda
+      // kalabilir; bu durumda connecting'de asılı kalmak yerine yeniden dene.
+      readyTimer = window.setTimeout(() => {
+        if (socket !== ws || status === 'online') return
+        emitDiagnostic('ready_timeout', {
+          server: serverUrl,
+          timeoutMs: AUTH_READY_TIMEOUT_MS,
+          state: status,
+        })
+        clearSocketTimers()
+        try { ws.close(4001, 'ready_timeout') } catch { /* ignore */ }
+      }, AUTH_READY_TIMEOUT_MS)
+    }
     ws.onmessage = (event) => void onSocketMessage(event)
     ws.onclose = (event) => {
+      clearSocketTimers()
       // Bilinçli olarak kapatılan eski soket yeniden bağlantı döngüsü başlatmasın.
       if (socket !== ws) return
-      emitDiagnostic('close', { code: event.code, reason: event.reason, server: serverUrl })
       socket = null
+      emitDiagnostic('close', {
+        code: event.code,
+        reason: event.reason || '',
+        wasClean: event.wasClean,
+        server: serverUrl,
+      })
       pending.forEach((resolve) => resolve({ t: 'error', code: 'closed' }))
       pending.clear()
       if (stopped) return
@@ -344,18 +473,23 @@ async function connect(): Promise<void> {
       // Bu sekme pasif kalır; ağ değişimi veya kullanıcı etkileşimi yeniden dener.
       if (event.reason !== 'replaced') scheduleReconnect()
     }
-    ws.onerror = () => {
-      emitDiagnostic('error', { server: serverUrl })
-      ws.close()
+    ws.onerror = (event) => {
+      const detail = event as ErrorEvent
+      emitDiagnostic('error', {
+        server: serverUrl,
+        message: String(detail?.message ?? ''),
+        readyState: ws.readyState,
+      })
+      try { ws.close() } catch { /* ignore */ }
     }
-    await new Promise<void>((resolve) => {
-      if (ws.readyState === WebSocket.OPEN) return resolve()
-      ws.onopen = () => resolve()
-      ws.onerror = () => resolve()
-    })
-  } catch {
-    setStatus('offline')
-    scheduleReconnect()
+  } catch (error) {
+    emitDiagnostic('connect_failed', { server: serverUrl, error: String(error) })
+    if (generation === connectGeneration) {
+      setStatus('offline')
+      scheduleReconnect()
+    }
+  } finally {
+    if (generation === connectGeneration) connectInFlight = false
   }
 }
 
@@ -367,6 +501,9 @@ export function wakeTomkay(): void {
     reconnectTimer = null
   }
   reconnectAttempt = 0
+  connectGeneration += 1
+  connectInFlight = false
+  clearSocketTimers()
   const old = socket
   socket = null
   if (old) {
@@ -383,19 +520,32 @@ export function registerFcmToken(token: string): void {
 }
 
 export async function startTomkay(phone: string, nextHandlers: TomkayHandlers = {}): Promise<boolean> {
-  stopTomkay()
   const url = await resolveTomkayServerUrl()
   if (!url) return false
+  const canonical = canonicalPhone(phone) || phone
+  // FCM uyandırması veya React effect'i aynı kimlikle tekrar çağırabilir.
+  // Bu durumda soketi kapatıp yeniden açmak yerine yalnızca handler'ları
+  // tazele; bağlantı gerçekten koptuysa yeniden bağlan.
+  if (!stopped && identity && serverUrl === url && startedPhone === canonical) {
+    handlers = nextHandlers
+    if (status === 'offline') void connect()
+    return true
+  }
+  stopTomkay()
   serverUrl = url
   handlers = nextHandlers
   stopped = false
   identity = await loadTomkayIdentity(phone)
+  startedPhone = canonical
   await connect()
   return true
 }
 
 export function stopTomkay(): void {
   stopped = true
+  connectGeneration += 1
+  connectInFlight = false
+  clearSocketTimers()
   if (reconnectTimer !== null) {
     window.clearTimeout(reconnectTimer)
     reconnectTimer = null
@@ -413,6 +563,7 @@ export function stopTomkay(): void {
   pending.clear()
   watchIds.clear()
   lastWatchSignature = ''
+  startedPhone = ''
   setStatus('offline')
 }
 

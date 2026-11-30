@@ -32,7 +32,6 @@ public class KaytomNetworkPlugin extends Plugin {
     private ConnectivityManager.NetworkCallback networkCallback;
     private boolean callbackRegistered;
     private String lastSignature = "";
-    private long lastEmitAt;
 
     @Override
     public void load() {
@@ -120,14 +119,23 @@ public class KaytomNetworkPlugin extends Plugin {
 
         JSObject data = wifiInfo(network);
         data.put("event", event);
-        String signature = event + "|" + data.optString("transport", "unknown")
-                + "|" + data.optString("ip", "") + "|" + data.optString("subnet", "");
-        long now = System.currentTimeMillis();
-        if (signature.equals(lastSignature) && now - lastEmitAt < 1000) return;
-        lastSignature = signature;
-        lastEmitAt = now;
+        // Android onCapabilitiesChanged'i periyodik olarak (25-30 sn) aynı
+        // ağ için tekrar çağırır. IP, gateway, subnet ve taşıma tipi
+        // değişmediyse olay üretme; aksi halde MQTT soketi gereksiz yere
+        // sıfırlanır. "lost" her zaman iletilir ve imzayı temizler.
+        String signature = data.optString("transport", "unknown")
+                + "|" + data.optString("ip", "")
+                + "|" + data.optString("gateway", "")
+                + "|" + data.optString("subnet", "");
+        if ("lost".equals(event)) {
+            lastSignature = "";
+        } else {
+            if (signature.equals(lastSignature)) return;
+            lastSignature = signature;
+        }
         Log.d(TAG, "networkChanged " + event + " transport=" + data.optString("transport", "unknown")
-                + " ip=" + data.optString("ip", ""));
+                + " ip=" + data.optString("ip", "")
+                + " gateway=" + data.optString("gateway", ""));
         // OlaylarJS dinleyicisi baglanana kadar birikmesin; MQTT zaten kendi
         // kuyrugunu yonetiyor.
         notifyListeners(EVENT, data, false);

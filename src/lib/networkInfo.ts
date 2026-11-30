@@ -28,11 +28,22 @@ export interface LocalNetworkInfo {
   ip: string
   gateway: string
   subnet: string
+  transport: string
+}
+
+/**
+ * Aynı ağ üzerinde tekrar eden NetworkCallback olaylarını ayırt etmek için
+ * kullanılan anlamlı imza. IP, gateway, subnet ve taşıma tipi değişmediyse
+ * bağlantıyı sıfırlamaya gerek yoktur.
+ */
+export function networkChangeSignature(info: NetworkChangeInfo | null | undefined): string {
+  if (!info) return ''
+  return [info.transport ?? '', info.ip ?? '', info.gateway ?? '', info.subnet ?? ''].join('|')
 }
 
 /** Aktif ağın IPv4 bilgilerini döndürür; web/Electron'ta boş döner. */
 export async function getLocalNetworkInfo(): Promise<LocalNetworkInfo> {
-  const empty: LocalNetworkInfo = { ip: '', gateway: '', subnet: '' }
+  const empty: LocalNetworkInfo = { ip: '', gateway: '', subnet: '', transport: '' }
   if (!Capacitor.isNativePlatform()) return empty
   try {
     const result = await nativeNetwork.getWifi()
@@ -41,10 +52,21 @@ export async function getLocalNetworkInfo(): Promise<LocalNetworkInfo> {
       ip,
       gateway: result.gateway ?? '',
       subnet: result.subnet || (ip ? ip.slice(0, ip.lastIndexOf('.') + 1) : ''),
+      transport: result.transport ?? '',
     }
   } catch {
     return empty
   }
+}
+
+/**
+ * Uygulama açılırken mevcut ağın imzasını döndürür. Bu imza, ilk
+ * `networkChanged` olayının (Android callback kaydından hemen sonra gelir)
+ * bağlantıyı gereksiz yere sıfırlamaması için başlangıç değeri olarak kullanılır.
+ */
+export async function getNetworkSignature(): Promise<string> {
+  const info = await getLocalNetworkInfo()
+  return [info.transport, info.ip, info.gateway, info.subnet].join('|')
 }
 
 let started = false

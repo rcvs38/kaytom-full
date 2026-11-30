@@ -2,6 +2,7 @@ package com.kaytom.app;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.webkit.GeolocationPermissions;
@@ -54,6 +55,18 @@ public class MainActivity extends BridgeActivity {
         // Android WebView varsayilan olarak kullanici hareketi olmadan medya
         // oynatmayi engeller; uzak ses/videonun otomatik baslamasi icin acilir.
         settings.setMediaPlaybackRequiresUserGesture(false);
+        // Harici https:// ve wss:// baglantilarina (Tomkay bulut rolesi,
+        // MQTT brokerlari, TURN) izin ver. Ag yuklemeleri engellenmemeli;
+        // localStorage/IndexedDB tabanli oturum ve kimlik verisi korunmali.
+        settings.setBlockNetworkLoads(false);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setJavaScriptEnabled(true);
+        settings.setLoadsImagesAutomatically(true);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        }
 
         bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(bridge) {
             @Override
