@@ -38,7 +38,8 @@ function envBrokers(): string[] {
 
 /**
  * 443 numaralı port neredeyse tüm operatörlerde açık olduğu için ilk sıradadır.
- * Diğer uç noktalar paralel denenir; biri başarılı olursa diğerleri kapatılır.
+ * Tüm uç noktalar paralel denenir; erişilebilen her broker açık tutulur,
+ * hepsine abone olunur ve yayınlar hepsine gönderilir.
  */
 const BROKERS = [
   ...envBrokers(),
