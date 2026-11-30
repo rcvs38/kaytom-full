@@ -38,7 +38,8 @@ import {
 import { emitIceDiagnostic, refreshIceServers } from './iceConfig'
 import { NETWORK_CHANGE_EVENT, startNetworkEvents } from './networkInfo'
 import { getOwnPhone, OWN_PHONE_EVENT } from './ownPhone'
-import { sendTomkayPayload, tomkayIdFor } from './tomkayRelay'
+import { recordDiagnostic } from './diagnostics'
+import { getActiveTomkayServerUrl, getTomkayStatus, sendTomkayPayload, tomkayIdFor } from './tomkayRelay'
 import { dialCodeFromPhone, phoneDigits, toE164 } from './phone'
 import { uuid } from './utils'
 import { useApp } from './AppContext'
@@ -195,8 +196,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
           }
         : undefined
     void tomkayIdFor(receiverPhone)
-      .then((id) => sendTomkayPayload([id], { type: 'call', row }, hint))
-      .catch(() => undefined)
+      .then(async (id) => {
+        recordDiagnostic('system', {
+          event: 'CALL_INVITE',
+          phase: 'signal',
+          to: id,
+          callId: rowData.payload.callId,
+          kind: rowData.payload.kind,
+          server: getActiveTomkayServerUrl(),
+        })
+        const sent = await sendTomkayPayload([id], { type: 'call', row }, hint)
+        recordDiagnostic('system', {
+          event: 'CALL_INVITE',
+          phase: 'result',
+          to: id,
+          callId: rowData.payload.callId,
+          sent,
+          error: sent > 0 ? '' : 'tomkay_send_failed',
+        })
+      })
+      .catch((error) => {
+        recordDiagnostic('system', { event: 'CALL_INVITE', phase: 'error', error: String(error) })
+      })
   }, [])
 
   const sendSignal = useCallback(
@@ -223,6 +244,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
         created_at: new Date().toISOString(),
       }
       if (kind === 'invite') {
+        recordDiagnostic('system', {
+          event: 'CALL_INVITE',
+          phase: 'created',
+          callId: payload.callId,
+          to: receiverId,
+          hasPhone: Boolean(normalizedPhone),
+          server: getActiveTomkayServerUrl(),
+        })
         const list = pendingInvitesRef.current.get(payload.callId) ?? []
         list.push({ receiverId, receiverPhone: normalizedPhone, row })
         pendingInvitesRef.current.set(payload.callId, list)
@@ -632,7 +661,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
           clearAck()
           return
         }
-        if (!isInternetSignalingActive() && !isRelayActive() && !supabase) {
+        const tomkayReady = getTomkayStatus() === 'online'
+        if (!isInternetSignalingActive() && !isRelayActive() && !supabase && !tomkayReady) {
           setError('waiting_network')
           clearWait()
           waitTimer = window.setTimeout(() => {
@@ -659,7 +689,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
           if (current.status === 'outgoing') {
             ticks += 1
             if (ticks % 4 === 0) retryInvites(callId)
-            if (Date.now() - startedAt >= 25_000) fail('unreachable')
+            const tomkayOnly =
+              getTomkayStatus() === 'online' && !isInternetSignalingActive() && !isRelayActive()
+            if (Date.now() - startedAt >= (tomkayOnly ? 40_000 : 25_000)) fail('unreachable')
             return
           }
           if (current.status === 'ringing') {
@@ -975,6 +1007,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const payload = row.payload
 
       if (row.kind === 'invite') {
+        recordDiagnostic('system', {
+          event: 'CALL_INVITE',
+          phase: 'received',
+          from: row.sender_id,
+          callId: payload.callId,
+          server: getActiveTomkayServerUrl(),
+        })
         // Aynı aramanın farklı kanaldan gelen kopyası zaten ekranda veya
         // bağlanmışsa yeniden "meşgul" demek yanlış olur; sadece ACK yenilenir.
         if (current && current.id === payload.callId) {

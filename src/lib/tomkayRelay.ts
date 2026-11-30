@@ -18,6 +18,8 @@ import {
   type TomkayIdentity,
   type TomkayPeer,
 } from './tomkayCrypto'
+import { getOwnPhone } from './ownPhone'
+import { dialCodeFromPhone, phoneDigits, toE164 } from './phone'
 
 const SERVER_KEY = 'kaytom_tomkay_server_v1'
 const IDENTITY_PREFIX = 'kaytom_tomkay_identity_v1_'
@@ -55,6 +57,30 @@ const statusListeners = new Set<(value: TomkayStatus) => void>()
 const watchIds = new Set<string>()
 let lastWatchSignature = ''
 let fcmToken = ''
+const outbound: QueuedSend[] = []
+let retryTimer: number | null = null
+let flushing = false
+const MAX_OUTBOUND = 50
+
+type QueuedSend = {
+  toIds: string[]
+  payload: unknown
+  hint?: TomkayPushHint
+  attempts: number
+}
+
+/**
+ * +49..., 0049..., 017... ve 49... biçimlerinin tamamını aynı E.164 numaraya
+ * çevirir. Rehber ve cihaz sahibi numarası farklı formatta kaydedilmiş olsa
+ * bile Tomkay kimliği ve presence sorgusu aynı hedefi bulur.
+ */
+function canonicalPhone(value: string): string {
+  const raw = String(value ?? '').trim()
+  if (!raw) return ''
+  const own = getOwnPhone()
+  const normalized = toE164(raw, dialCodeFromPhone(own) || dialCodeFromPhone(raw))
+  return phoneDigits(normalized).length >= 7 ? normalized : raw
+}
 
 function emitDiagnostic(event: string, detail: Record<string, unknown> = {}): void {
   try {
@@ -87,7 +113,12 @@ export function subscribeTomkayStatus(listener: (value: TomkayStatus) => void): 
 
 export function getStoredTomkayServerUrl(): string {
   try {
-    return localStorage.getItem(SERVER_KEY) ?? ''
+    const raw = localStorage.getItem(SERVER_KEY) ?? ''
+    const normalized = normalizeTomkayServerUrl(raw)
+    // Bozuk/eski adres (örn. wss://://...) kalıcı olarak temizlenir; aksi
+    // halde raporlar gerçek bağlantıyı değil bozuk kaydı gösterir.
+    if (raw && !normalized) localStorage.removeItem(SERVER_KEY)
+    return normalized
   } catch {
     return ''
   }
@@ -109,7 +140,7 @@ export function normalizeTomkayServerUrl(value: string): string {
   try {
     const parsed = new URL(trimmed)
     if (['http:', 'https:'].includes(parsed.protocol)) parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:'
-    if (!['ws:', 'wss:'].includes(parsed.protocol)) return ''
+    if (!['ws:', 'wss:'].includes(parsed.protocol) || !parsed.hostname) return ''
     parsed.pathname = parsed.pathname.replace(/\/$/, '')
     parsed.search = ''
     parsed.hash = ''
@@ -146,9 +177,15 @@ export async function resolveTomkayServerUrl(): Promise<string> {
   return normalizeTomkayServerUrl(getStoredTomkayServerUrl()) || defaultTomkayServerUrl() || (await getBridgeTomkayUrl())
 }
 
+/** Diagnostik raporunun gösterdiği, gerçekten kullanılan sunucu adresi. */
+export function getActiveTomkayServerUrl(): string {
+  return serverUrl || normalizeTomkayServerUrl(getStoredTomkayServerUrl()) || defaultTomkayServerUrl()
+}
+
 async function loadTomkayIdentity(phone: string): Promise<TomkayIdentity> {
   if (identity) return identity
-  const id = await tomkayIdForPhone(phone)
+  const canonical = canonicalPhone(phone) || phone
+  const id = await tomkayIdForPhone(canonical)
   let stored: TomkayIdentity | null = null
   try {
     const raw = localStorage.getItem(`${IDENTITY_PREFIX}${id}`)
@@ -157,12 +194,27 @@ async function loadTomkayIdentity(phone: string): Promise<TomkayIdentity> {
     stored = null
   }
   if (!stored) {
-    stored = await createTomkayIdentity(phone)
-    try {
-      localStorage.setItem(`${IDENTITY_PREFIX}${id}`, JSON.stringify(serializeTomkayIdentity(stored)))
-    } catch {
-      /* storage unavailable: oturum boyunca bellekte tutulur */
+    // Eski sürümde ulusal numaradan türetilmiş kimlik vardı: anahtarları
+    // koruyup yeni kanonik ID ile yeniden kaydet, böylece güvenlik kodu değişmez.
+    const legacyId = await tomkayIdForPhone(phone)
+    if (legacyId !== id) {
+      try {
+        const raw = localStorage.getItem(`${IDENTITY_PREFIX}${legacyId}`)
+        if (raw) stored = deserializeTomkayIdentity(JSON.parse(raw))
+      } catch {
+        stored = null
+      }
     }
+  }
+  if (stored) {
+    if (stored.id !== id) stored = { ...stored, id }
+  } else {
+    stored = await createTomkayIdentity(canonical)
+  }
+  try {
+    localStorage.setItem(`${IDENTITY_PREFIX}${id}`, JSON.stringify(serializeTomkayIdentity(stored)))
+  } catch {
+    /* storage unavailable: oturum boyunca bellekte tutulur */
   }
   identity = stored
   return stored
@@ -236,6 +288,7 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
       send({ t: 'watch', ids: [...watchIds].slice(0, 500) })
     }
     if (fcmToken) send({ t: 'fcm', token: fcmToken })
+    void flushOutbound()
     handlers.onReady?.(identity!)
     return
   }
@@ -259,6 +312,7 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
     if (peer) {
       try {
         const payload = await openTomkayEnvelope<any>(identity, from, peer.xPub, message.env as TomkayEnvelope)
+        emitDiagnostic('TOMKAY_RECV', { mid: String(message.mid ?? ''), from, type: String(payload?.type ?? '') })
         handlers.onMessage?.({ mid: String(message.mid ?? ''), from, payload, envelope: message.env })
       } catch {
         // Bozuk/uyuşmayan zarf sessizce atılır; sunucu içeriği zaten okuyamaz.
@@ -346,6 +400,10 @@ export function stopTomkay(): void {
     window.clearTimeout(reconnectTimer)
     reconnectTimer = null
   }
+  if (retryTimer !== null) {
+    window.clearTimeout(retryTimer)
+    retryTimer = null
+  }
   if (socket) {
     const ws = socket
     socket = null
@@ -398,22 +456,123 @@ export interface TomkayPushHint {
   fromName?: string
 }
 
-export async function sendTomkayPayload(toIds: string[], payload: unknown, hint?: TomkayPushHint): Promise<number> {
-  if (!identity || status !== 'online' || toIds.length === 0) return 0
-  const targets = await lookupTomkayPeers(Array.from(new Set(toIds)))
-  let sent = 0
-  for (const target of targets) {
-    try {
-      const env = await sealTomkayEnvelope(identity, target.id, target.xPub, payload)
-      send({ t: 'send', to: target.id, env, ...(hint ? { hint } : {}) })
-      sent += 1
-    } catch {
-      /* tek alıcı hatası diğerlerini engellemez */
-    }
+function enqueueSend(entry: QueuedSend): void {
+  if (outbound.length >= MAX_OUTBOUND) {
+    const dropped = outbound.shift()
+    emitDiagnostic('TOMKAY_SEND', {
+      step: 'queue',
+      targets: dropped?.toIds.join(',') ?? '',
+      response: 'dropped',
+      error: 'queue_full',
+    })
   }
-  return sent
+  outbound.push(entry)
+}
+
+function scheduleRetry(): void {
+  if (retryTimer !== null || stopped || outbound.length === 0) return
+  retryTimer = window.setTimeout(() => {
+    retryTimer = null
+    void flushOutbound()
+  }, 3000)
+}
+
+async function dispatchTomkaySend(entry: QueuedSend): Promise<{ sent: number; retry: boolean }> {
+  const ids = Array.from(new Set(entry.toIds.filter(Boolean)))
+  const targets = await lookupTomkayPeers(ids)
+  const found = new Set(targets.map((target) => target.id))
+  ids.filter((id) => !found.has(id)).forEach((id) =>
+    emitDiagnostic('TOMKAY_SEND', {
+      step: 'lookup',
+      to: id,
+      response: 'no_user',
+      error: 'peer_not_registered',
+      hint: entry.hint?.kind ?? '',
+    }),
+  )
+  if (targets.length === 0 || !identity) return { sent: 0, retry: true }
+
+  const results = await Promise.all(
+    targets.map(async (target) => {
+      try {
+        const env = await sealTomkayEnvelope(identity!, target.id, target.xPub, entry.payload)
+        const response = await request({ t: 'send', to: target.id, env, ...(entry.hint ? { hint: entry.hint } : {}) })
+        const ok = response?.t === 'sent'
+        const error = ok ? '' : String(response?.code || response?.t || 'no_response')
+        emitDiagnostic('TOMKAY_SEND', {
+          step: 'send',
+          to: target.id,
+          mid: String(response?.mid ?? ''),
+          response: String(response?.t ?? 'none'),
+          delivered: Boolean(response?.delivered),
+          error,
+          hint: entry.hint?.kind ?? '',
+        })
+        return { ok, error }
+      } catch (error) {
+        emitDiagnostic('TOMKAY_SEND', {
+          step: 'send',
+          to: target.id,
+          response: 'none',
+          error: String(error),
+          hint: entry.hint?.kind ?? '',
+        })
+        return { ok: false, error: 'exception' }
+      }
+    }),
+  )
+  const sent = results.filter((item) => item.ok).length
+  const retry = results.some((item) =>
+    !item.ok && ['no_user', 'timeout', 'closed', 'stopped', 'exception'].includes(item.error),
+  )
+  return { sent, retry }
+}
+
+/** Bağlantı gelince bekleyen şifreli zarfları sunucuya iletir. */
+async function flushOutbound(): Promise<void> {
+  if (flushing || status !== 'online' || !identity || socket?.readyState !== WebSocket.OPEN || outbound.length === 0) return
+  flushing = true
+  try {
+    const batch = outbound.splice(0, outbound.length)
+    for (const entry of batch) {
+      const result = await dispatchTomkaySend(entry)
+      if (result.retry && entry.attempts < 5) enqueueSend({ ...entry, attempts: entry.attempts + 1 })
+    }
+  } finally {
+    flushing = false
+  }
+  if (outbound.length > 0) scheduleRetry()
+}
+
+/**
+ * Çevrimdışı algılana bile gönderimi engellemez: zarf kuyruğa alınır, bağlantı
+ * ya da alıcı kaydı gelince FCM ipucuyla birlikte yeniden denenir.
+ */
+export async function sendTomkayPayload(toIds: string[], payload: unknown, hint?: TomkayPushHint): Promise<number> {
+  const ids = Array.from(new Set((toIds ?? []).filter(Boolean)))
+  if (ids.length === 0) return 0
+  const entry: QueuedSend = { toIds: ids, payload, hint, attempts: 0 }
+  if (!identity || status !== 'online' || socket?.readyState !== WebSocket.OPEN) {
+    const reason = !identity ? 'no_identity' : status !== 'online' ? 'offline' : 'socket_closed'
+    emitDiagnostic('TOMKAY_SEND', {
+      step: 'queue',
+      targets: ids.join(','),
+      response: 'queued',
+      error: reason,
+      hint: hint?.kind ?? '',
+      server: serverUrl,
+    })
+    enqueueSend(entry)
+    return 0
+  }
+  const result = await dispatchTomkaySend(entry)
+  if (result.retry && entry.attempts < 5) {
+    enqueueSend({ ...entry, attempts: 1 })
+    scheduleRetry()
+  }
+  return result.sent
 }
 
 export async function tomkayIdFor(phone: string): Promise<string> {
-  return tomkayIdForPhone(phone)
+  return tomkayIdForPhone(canonicalPhone(phone) || phone)
 }

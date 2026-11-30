@@ -1,5 +1,6 @@
 import { chacha20poly1305 } from '@noble/ciphers/chacha'
 import { ed25519, x25519 } from '@noble/curves/ed25519'
+import { phoneDigits } from './phone'
 
 export type TomkayIdentity = {
   id: string
@@ -56,7 +57,9 @@ function randomBytes(length: number): Uint8Array {
 }
 
 export function phoneToId(phone: string): string {
-  const digits = phone.replace(/\D/g, '')
+  // +49..., 0049... ve 49... aynı kimliğe düşer; ulusal biçim tomkayRelay
+  // tarafından E.164'e çevrilerek buraya verilir.
+  const digits = phoneDigits(phone)
   if (!digits) throw new Error('Telefon numarası boş')
   return digits
 }

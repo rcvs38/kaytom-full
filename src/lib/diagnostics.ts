@@ -19,8 +19,9 @@ import { NETWORK_CHANGE_EVENT } from './networkInfo'
 import { isRelayActive } from './signaling'
 import {
   TOMKAY_DIAGNOSTIC_EVENT,
-  getStoredTomkayServerUrl,
+  getActiveTomkayServerUrl,
   getTomkayStatus,
+  normalizeTomkayServerUrl,
   subscribeTomkayStatus,
 } from './tomkayRelay'
 
@@ -92,7 +93,7 @@ function attach(): void {
   window.addEventListener('online', onOnline)
   window.addEventListener('offline', onOffline)
   const unsubscribeTomkay = subscribeTomkayStatus((state) => {
-    recordDiagnostic('tomkay', { event: 'status', state })
+    recordDiagnostic('tomkay', { event: 'status', state, server: getActiveTomkayServerUrl() })
   })
   void getIceServers()
     .then((servers) => {
@@ -148,7 +149,7 @@ export async function buildDiagnosticsReport(): Promise<string> {
     `Sayfa: ${cleanUrl(location.href)}`,
     `Agent: ${navigator.userAgent}`,
     `Tomkay durumu: ${getTomkayStatus()}`,
-    `Tomkay sunucusu: ${cleanUrl(getStoredTomkayServerUrl()) || '(yerel)'}`,
+    `Tomkay sunucusu: ${normalizeTomkayServerUrl(getActiveTomkayServerUrl()) || '(yerel)'}`,
     `LAN rölesi: ${isRelayActive() ? 'aktif' : 'pasif'}`,
     `MQTT/WebSocket: ${isInternetSignalingActive() ? 'aktif' : 'pasif'}`,
     `ICE sunuculari: ${iceUrls.join(', ') || '(yok)'}`,
