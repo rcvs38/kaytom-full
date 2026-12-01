@@ -24,7 +24,7 @@ import {
   startNetworkEvents,
   type NetworkChangeInfo,
 } from './networkInfo'
-import { phoneChannel, phoneDigits } from './phone'
+import { phoneAliasKeys } from './peerTargets'
 
 /** Kendi WSS broker'ınız varsa (örn. 443) .env ile ekleyebilirsiniz; ilk denenir. */
 function envBrokers(): string[] {
@@ -106,6 +106,10 @@ interface BrokerLink {
 
 let identity: InternetIdentity | null = null
 let deliver: ((row: any) => void) | null = null
+/** Yazılı mesaj paketleri (kind: 'chat_message') arama işleyicisine değil buraya gider. */
+let messageHandler: ((row: any) => void) | null = null
+/** Genel halka açık brokerlar için güvenli üst sınır; büyük paketler yalnızca Tomkay'dan gider. */
+const MAX_PACKET_BYTES = 200_000
 let inboxTopics: string[] = []
 let stopped = true
 let connecting = false
@@ -426,6 +430,10 @@ async function handlePublish(frame: Uint8Array, link: BrokerLink): Promise<void>
   // Kanal, numaranın hash'inden türetildiği için receiver_id farklı olsa bile
   // (örneğin tek tıkla açılan yerel hesap) bize gelen sinyal teslim edilir.
   if (row.sender_id === identity.id) return
+  if (row.kind === 'chat_message') {
+    messageHandler?.(row)
+    return
+  }
   deliver?.(row)
 }
 
@@ -790,6 +798,14 @@ async function connect(): Promise<void> {
   }
 }
 
+
+/** Gelen kutusu kanalları: numaranın tüm takma adları + kullanıcı kimliği. */
+async function computeInboxTopics(own: InternetIdentity): Promise<string[]> {
+  const channels = Array.from(new Set([...phoneAliasKeys(own.phone), own.id].filter(Boolean)))
+  const hashes = await Promise.all(channels.map((channel) => hashText(channel)))
+  return Array.from(new Set(hashes)).map((hash) => `${TOPIC_PREFIX}/${hash}/#`)
+}
+
 export async function startInternetSignaling(
   nextIdentity: InternetIdentity,
   nextDeliver: (row: any) => void,
@@ -798,9 +814,7 @@ export async function startInternetSignaling(
   stopped = false
   identity = nextIdentity
   deliver = nextDeliver
-  const channels = Array.from(new Set([phoneChannel(nextIdentity.phone), nextIdentity.id].filter(Boolean)))
-  const hashes = await Promise.all(channels.map((channel) => hashText(channel)))
-  inboxTopics = Array.from(new Set(hashes)).map((hash) => `${TOPIC_PREFIX}/${hash}/#`)
+  inboxTopics = await computeInboxTopics(nextIdentity)
   // Android callback kaydedilir kaydedilmez mevcut ağ için bir olay üretir.
   // O olayın "değişim" sayılmaması için imzayı önceden doldur.
   lastNetworkSignature = await getNetworkSignature()
@@ -819,9 +833,7 @@ export async function updateInternetIdentity(nextIdentity: InternetIdentity): Pr
     return
   }
   identity = nextIdentity
-  const channels = Array.from(new Set([phoneChannel(nextIdentity.phone), nextIdentity.id].filter(Boolean)))
-  const hashes = await Promise.all(channels.map((channel) => hashText(channel)))
-  inboxTopics = Array.from(new Set(hashes)).map((hash) => `${TOPIC_PREFIX}/${hash}/#`)
+  inboxTopics = await computeInboxTopics(nextIdentity)
   sendSubscribe()
 }
 
@@ -846,22 +858,17 @@ export async function sendInternetSignal(receiverId: string, row: any, receiverP
   if (!identity || !row?.sender_id || !receiverId || receiverId === identity.id) return
   const encrypted = await encryptRow(row)
   if (!encrypted) return
-  const senderChannel = phoneChannel(identity.phone) || row.sender_id
+  if (encrypted.length > MAX_PACKET_BYTES) {
+    debug('PACKET_TOO_LARGE', { kind: row.kind, id: row.id, bytes: encrypted.length })
+    return
+  }
+  const senderChannel = phoneAliasKeys(identity.phone)[0] || row.sender_id
   const senderHash = await hashText(senderChannel)
-  const digits = phoneDigits(receiverPhone)
-  // Rehber kaydı ulusal formatlı olabilir; alıcı E.164, ham rakam veya yerel
-  // telefon kimliği kanalını dinliyor olabilir. Hepsine aynı şifreli paket
-  // yayınlanır; alıcı `row.id` ile tekrarları ayıklar.
+  // Alıcı numarası hangi biçimde kayıtlı olursa olsun (+49 / 0049 / ham rakam /
+  // yerel e-posta kimliği) tüm takma adlara aynı şifreli paket yayınlanır;
+  // alıcı `row.id` ile tekrarları ayıklar.
   const receiverKeys = Array.from(
-    new Set(
-      [
-        phoneChannel(receiverPhone),
-        digits,
-        digits ? `${digits}@phone.kaytom.local` : '',
-        receiverPhone,
-        receiverId,
-      ].filter(Boolean),
-    ),
+    new Set([...phoneAliasKeys(receiverPhone), receiverPhone, receiverId].filter(Boolean)),
   )
   const topics: string[] = []
   for (const key of receiverKeys) {
@@ -876,6 +883,11 @@ export async function sendInternetSignal(receiverId: string, row: any, receiverP
     return
   }
   topics.forEach((topic) => sendPublish(topic, encrypted))
+}
+
+/** Yazılı mesaj paketlerini alacak işleyici (AppContext kaydeder). */
+export function setInternetMessageHandler(handler: ((row: any) => void) | null): void {
+  messageHandler = handler
 }
 
 export function isInternetSignalingActive(): boolean {

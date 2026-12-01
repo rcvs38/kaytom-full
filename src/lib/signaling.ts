@@ -178,6 +178,10 @@ async function discoveryCandidates(knownUrls: string[]): Promise<string[]> {
 }
 
 async function discoverRelay(knownUrls: string[]): Promise<string[]> {
+  // Android HTTPS (https://localhost/) üzerinden çalışırken yerel HTTP LAN keşfi
+  // Mixed Content hatası üretir. Native Android platformunda keşfi atlarız.
+  if (Capacitor.isNativePlatform()) return []
+  
   const candidates = await discoveryCandidates(knownUrls)
   const found: string[] = []
   // Bir partide vazgeçmek, cihazların farklı röleyi seçmesine yol açardı.

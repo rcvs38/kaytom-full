@@ -40,6 +40,14 @@ import {
   type TomkayStatus,
 } from './tomkayRelay'
 import { tomkaySecurityCode } from './tomkayCrypto'
+import { sendInternetSignal, setInternetMessageHandler } from './internetSignaling'
+import {
+  canonicalPeerPhone,
+  resolveConversationTargets,
+  resolvePeerPhone,
+  samePhone,
+  type PeerTarget,
+} from './peerTargets'
 import { startDiagnosticsRecorder } from './diagnostics'
 import { PUSH_EVENT, startPushNotifications, stopPushNotifications } from './pushNotifications'
 import {
@@ -327,6 +335,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const blockedRef = useRef(blockedIds)
   blockedRef.current = blockedIds
   const tomkayIdToUserRef = useRef(new Map<string, string>())
+  /** Aynı mesaj hem Tomkay hem MQTT'den gelir; `row.id` ile tek kez işlenir. */
+  const seenRemoteMessagesRef = useRef(new Set<string>())
 
   const patch = useCallback((partial: Partial<AppState>) => {
     setState((previous) => ({ ...previous, ...partial }))
@@ -557,25 +567,136 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const ownPhone = useCallback(() => getOwnPhone() || stateRef.current.me?.phone || '', [])
 
-  /** Konuşmadaki other üyelerin Tomkay kimliklerini telefon numaralarından türetir. */
-  const resolveTomkayRecipients = useCallback(async (conversationId: string): Promise<string[]> => {
-    const current = stateRef.current
-    if (!current.me) return []
-    const conversation = current.conversations.find((item) => item.id === conversationId)
-    if (!conversation) return []
-    const memberIds = conversation.memberIds.filter((id) => id !== current.me?.id)
-    const phones = memberIds
-      .map((id) => {
-        const user = current.users.find((item) => item.id === id)
-        const contact = current.contacts.find(
-          (item) => item.userId === id || (Boolean(user?.phone) && phoneMatches(item.phone, user?.phone ?? '')),
-        )
-        return user?.phone || contact?.phone || ''
+  /** Sohbet üyelerinin (ben hariç) kullanıcı kimliği + telefon çiftleri; her iki yönde aynı çözümleme. */
+  const resolveMessageTargets = useCallback(
+    (conversationId: string): PeerTarget[] => {
+      const current = stateRef.current
+      if (!current.me) return []
+      const conversation = current.conversations.find((item) => item.id === conversationId)
+      if (!conversation) return []
+      return resolveConversationTargets(conversation.memberIds, current.me.id, {
+        users: current.users,
+        contacts: current.contacts,
+        ownPhone: ownPhone(),
       })
-      .filter((phone) => phone.length > 0)
-    const ids = await Promise.all(phones.map((phone) => tomkayIdFor(phone).catch(() => '')))
-    return Array.from(new Set(ids.filter((id) => id.length > 0)))
-  }, [])
+    },
+    [ownPhone],
+  )
+
+  /** Konuşmadaki diğer üyelerin Tomkay kimliklerini telefon numaralarından türetir. */
+  const resolveTomkayRecipients = useCallback(
+    async (conversationId: string): Promise<string[]> => {
+      const targets = resolveMessageTargets(conversationId).filter((target) => target.phone)
+      const ids = await Promise.all(targets.map((target) => tomkayIdFor(target.phone).catch(() => '')))
+      return Array.from(new Set(ids.filter((id) => id.length > 0)))
+    },
+    [resolveMessageTargets],
+  )
+
+  /**
+   * Uzaktan gelen yazılı mesaj (Tomkay zarfı VEYA MQTT `chat_message` paketi).
+   * Gönderici ve sohbet üyeleri GÖNDERENİN yerel `user_...` kimliklerine göre
+   * değil, TELEFON NUMARASINA göre bu cihazdaki kimliklere eşlenir.
+   */
+  const ingestRemoteMessage = useCallback(
+    async (payload: any) => {
+      if (!supabase || !payload || typeof payload !== 'object') return
+      const row = payload.message
+      if (!row?.id) return
+      const messageId = String(row.id)
+      if (seenRemoteMessagesRef.current.has(messageId)) return
+
+      const current = stateRef.current
+      const meId = current.me?.id ?? ''
+      const myPhone = ownPhone()
+      const senderPhone = canonicalPeerPhone(String(payload.sender?.phone ?? ''), myPhone)
+      if (!senderPhone || samePhone(senderPhone, myPhone)) return
+      const senderId = ensureLocalContactUser({
+        name: String(payload.sender?.name ?? 'KAYTOM'),
+        phone: senderPhone,
+      })
+      if (senderId === meId) return
+
+      const remote = payload.conversation
+      const remoteMembers: Array<{ userId?: string; role?: string; phone?: string; name?: string }> = Array.isArray(
+        remote?.members,
+      )
+        ? remote.members
+        : []
+      const mapMember = (member: { userId?: string; phone?: string; name?: string }): string => {
+        const phone = canonicalPeerPhone(String(member.phone ?? ''), myPhone)
+        if (phone) {
+          if (samePhone(phone, myPhone)) return meId
+          if (samePhone(phone, senderPhone)) return senderId
+          return ensureLocalContactUser({ name: String(member.name ?? '') || phone, phone })
+        }
+        return String(member.userId ?? '')
+      }
+
+      const isGroup = Boolean(remote?.isGroup)
+      // Birebir sohbette aynı iki kişi arasında zaten yerel bir sohbet varsa mesaj oraya düşer.
+      const existingDirect = isGroup
+        ? undefined
+        : current.conversations.find(
+            (item) =>
+              !item.isGroup &&
+              item.memberIds.length === 2 &&
+              item.memberIds.includes(meId) &&
+              item.memberIds.includes(senderId),
+          )
+      const conversationId = existingDirect?.id ?? String(remote?.id ?? row.conversationId ?? '')
+      if (!conversationId) return
+
+      if (!existingDirect && remote?.id) {
+        await supabase.from('conversations').upsert({
+          id: conversationId,
+          is_group: isGroup,
+          name: String(remote.name ?? ''),
+          avatar_url: String(remote.avatarUrl ?? ''),
+          created_by: senderId,
+          created_at: String(remote.createdAt ?? new Date().toISOString()),
+          updated_at: String(remote.updatedAt ?? new Date().toISOString()),
+        })
+        const mapped = new Map<string, string>()
+        mapped.set(meId, 'member')
+        mapped.set(senderId, 'member')
+        if (isGroup) {
+          remoteMembers.forEach((member) => {
+            const id = mapMember(member)
+            if (id) mapped.set(id, member.role === 'admin' ? 'admin' : mapped.get(id) ?? 'member')
+          })
+        }
+        await supabase.from('conversation_members').upsert(
+          Array.from(mapped, ([userId, role]) => ({
+            conversation_id: conversationId,
+            user_id: userId,
+            role: role === 'admin' ? 'admin' : 'member',
+          })),
+          { onConflict: 'conversation_id,user_id' },
+        )
+      }
+
+      await supabase.from('messages').upsert(
+        {
+          id: messageId,
+          conversation_id: conversationId,
+          sender_id: senderId,
+          body: String(row.body ?? ''),
+          kind: row.kind ?? 'text',
+          attachment: row.attachment ?? null,
+          duration: row.duration ?? null,
+          location: row.location ?? null,
+          reply_to: row.replyTo ?? null,
+          created_at: String(row.createdAt ?? new Date().toISOString()),
+        },
+        { onConflict: 'id' },
+      )
+      seenRemoteMessagesRef.current.add(messageId)
+      if (seenRemoteMessagesRef.current.size > 500) seenRemoteMessagesRef.current.clear()
+      scheduleRefresh()
+    },
+    [ownPhone, scheduleRefresh],
+  )
 
   /** Şifreli Tomkay zarflarından gelen mesaj/teslim/yazıma/arama paketleri. */
   const handleTomkayIncoming = useCallback(
@@ -597,59 +718,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return
       }
       if (payload.type !== 'message') return
-
-      const senderPhone = String(payload.sender?.phone ?? '')
-      if (!senderPhone || senderPhone === ownPhone()) return
-      const senderId = ensureLocalContactUser({
-        name: String(payload.sender?.name ?? 'KAYTOM'),
-        phone: senderPhone,
-      })
-      if (senderId === stateRef.current.me?.id) return
-
-      const remoteConversation = payload.conversation
-      if (remoteConversation?.id) {
-        await supabase.from('conversations').upsert({
-          id: String(remoteConversation.id),
-          is_group: Boolean(remoteConversation.isGroup),
-          name: String(remoteConversation.name ?? ''),
-          avatar_url: String(remoteConversation.avatarUrl ?? ''),
-          created_by: String(remoteConversation.createdBy ?? senderId),
-          created_at: String(remoteConversation.createdAt ?? new Date().toISOString()),
-          updated_at: String(remoteConversation.updatedAt ?? new Date().toISOString()),
-        })
-        const members = Array.isArray(remoteConversation.members) ? remoteConversation.members : []
-        if (members.length > 0) {
-          await supabase.from('conversation_members').upsert(
-            members.map((member: { userId: string; role?: string }) => ({
-              conversation_id: String(remoteConversation.id),
-              user_id: String(member.userId),
-              role: member.role === 'admin' ? 'admin' : 'member',
-            })),
-            { onConflict: 'conversation_id,user_id' },
-          )
-        }
-      }
-
-      const row = payload.message
-      if (!row?.id) return
-      await supabase.from('messages').upsert(
-        {
-          id: String(row.id),
-          conversation_id: String(row.conversationId ?? remoteConversation?.id ?? ''),
-          sender_id: senderId,
-          body: String(row.body ?? ''),
-          kind: row.kind ?? 'text',
-          attachment: row.attachment ?? null,
-          duration: row.duration ?? null,
-          location: row.location ?? null,
-          reply_to: row.replyTo ?? null,
-          created_at: String(row.createdAt ?? new Date().toISOString()),
-        },
-        { onConflict: 'id' },
-      )
-      scheduleRefresh()
+      await ingestRemoteMessage(payload)
     },
-    [ownPhone, scheduleRefresh],
+    [ingestRemoteMessage, scheduleRefresh],
   )
 
   const connectTomkay = useCallback(async () => {
@@ -704,6 +775,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => subscribeTomkayStatus(setTomkayStatus), [])
+
+  /** MQTT yedek kanalından gelen yazılı mesajlar (arama sinyalleriyle aynı havuz). */
+  useEffect(() => {
+    if (backendKind !== 'local') return
+    setInternetMessageHandler((row) => {
+      if (row?.kind !== 'chat_message' || !row.payload) return
+      void ingestRemoteMessage(row.payload)
+    })
+    return () => setInternetMessageHandler(null)
+  }, [ingestRemoteMessage])
 
   useEffect(() => startDiagnosticsRecorder(), [])
 
@@ -1094,46 +1175,99 @@ export function AppProvider({ children }: { children: ReactNode }) {
         messages: [...stateRef.current.messages.filter((item) => item.id !== message.id), message],
       })
 
-      // Tomkay rölesi varsa aynı mesaj şifreli zarf olarak diğer cihazlara da gönderilir.
+      // Yazılı mesaj, arama sinyalleri gibi HER İKİ kanaldan yayınlanır:
+      // Tomkay şifreli zarf rölesi + MQTT havuzu. Alıcı `row.id` ile tekilleştirir.
       void (async () => {
-        const recipients = await resolveTomkayRecipients(conversationId)
-        if (recipients.length === 0) return
-        await sendTomkayPayload(recipients, {
-          type: 'message',
-          sender: { id: me.id, name: me.displayName, phone: ownPhone() || me.phone },
-          conversation: target
-            ? {
-                id: target.id,
-                isGroup: target.isGroup,
-                name: target.name,
-                avatarUrl: target.avatarUrl,
-                createdBy: target.createdBy,
-                createdAt: target.createdAt,
-                updatedAt: target.updatedAt,
-                members: target.memberIds.map((id) => ({
-                  userId: id,
-                  role: target.admins.includes(id) ? 'admin' : 'member',
-                })),
-              }
-            : null,
-          message: {
-            id: message.id,
-            conversationId,
-            body: draft.body,
-            kind: message.kind,
-            attachment,
-            duration: message.duration,
-            location: message.location,
-            replyTo: message.replyTo,
-            createdAt: message.createdAt,
-          },
-        }, { kind: 'message', conversationId, fromName: me.displayName })
+        try {
+          const targets = resolveMessageTargets(conversationId)
+          if (targets.length === 0) return
+          const lookup = {
+            users: stateRef.current.users,
+            contacts: stateRef.current.contacts,
+            ownPhone: ownPhone(),
+          }
+          const senderPhone = canonicalPeerPhone(ownPhone() || me.phone)
+          const payload = {
+            type: 'message',
+            sender: { id: me.id, name: me.displayName, phone: senderPhone },
+            conversation: target
+              ? {
+                  id: target.id,
+                  isGroup: target.isGroup,
+                  name: target.name,
+                  avatarUrl: target.avatarUrl,
+                  createdBy: target.createdBy,
+                  createdAt: target.createdAt,
+                  updatedAt: target.updatedAt,
+                  members: target.memberIds.map((id) => ({
+                    userId: id,
+                    role: target.admins.includes(id) ? 'admin' : 'member',
+                    name: stateRef.current.users.find((user) => user.id === id)?.displayName ?? '',
+                    phone: id === me.id ? senderPhone : resolvePeerPhone(id, lookup),
+                  })),
+                }
+              : null,
+            message: {
+              id: message.id,
+              conversationId,
+              body: draft.body,
+              kind: message.kind,
+              attachment,
+              duration: message.duration,
+              location: message.location,
+              replyTo: message.replyTo,
+              createdAt: message.createdAt,
+            },
+          }
+
+          // 1) Tomkay şifreli zarf rölesi (çevrimdışı alıcı için FCM ipucuyla).
+          const tomkayIds = Array.from(
+            new Set(
+              (
+                await Promise.all(
+                  targets.filter((item) => item.phone).map((item) => tomkayIdFor(item.phone).catch(() => '')),
+                )
+              ).filter(Boolean),
+            ),
+          )
+          if (tomkayIds.length > 0) {
+            void sendTomkayPayload(tomkayIds, payload, {
+              kind: 'message',
+              conversationId,
+              fromName: me.displayName,
+            })
+          }
+
+          // 2) MQTT havuzu: numaranın tüm takma ad kanallarına, aynı `row.id` ile.
+          if (backendKind === 'local') {
+            const publish = () =>
+              targets.forEach((item) => {
+                if (!item.phone) return
+                const packet = {
+                  id: message.id,
+                  call_id: '',
+                  sender_id: me.id,
+                  receiver_id: item.userId,
+                  kind: 'chat_message',
+                  payload,
+                  created_at: message.createdAt,
+                }
+                void sendInternetSignal(item.userId, packet, item.phone)
+              })
+            publish()
+            // Alıcı o an abone değilse QoS1 paketi kaybolabilir; aynı `row.id` ile bir kez
+            // daha yayınlanır, alıcı tekrarı yok sayar.
+            window.setTimeout(publish, 5000)
+          }
+        } catch {
+          /* teslim denemesi sessizce atlanır; mesaj yerelde kayıtlı */
+        }
       })()
 
       scheduleRefresh()
       return message.id
     },
-    [ownPhone, patch, resolveTomkayRecipients, scheduleRefresh],
+    [ownPhone, patch, resolveMessageTargets, scheduleRefresh],
   )
 
   const updateLocation = useCallback(
@@ -1335,9 +1469,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const recipients = (
           await Promise.all(
             senderIds.map(async (id) => {
-              const sender = current.users.find((user) => user.id === id)
-              const contact = current.contacts.find((item) => item.userId === id)
-              const phone = sender?.phone || contact?.phone || ''
+              const phone = resolvePeerPhone(id, {
+                users: current.users,
+                contacts: current.contacts,
+                ownPhone: getOwnPhone(),
+              })
               return phone ? tomkayIdFor(phone).catch(() => '') : ''
             }),
           )

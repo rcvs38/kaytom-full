@@ -80,6 +80,15 @@ let inboundFrameCount = 0
 let lastSocketOpenedAt = 0
 let startedPhone = ''
 const MAX_OUTBOUND = 50
+/**
+ * `id_taken`: sunucu bu kimliği başka bir anahtar çiftiyle kayıtlı tutuyor
+ * (uygulama silinip yüklenince eski kimlik/anahtar kaybolur ya da yedekten
+ * eski kimlik geri gelir). Her bağlantı oturumunda en fazla bu kadar kez
+ * yerel kimlik silinip yeni anahtar çiftiyle yeniden kayıt denenir.
+ */
+const MAX_ID_TAKEN_RECOVERIES = 2
+let idTakenRecoveries = 0
+let recoveringIdTaken = false
 
 type QueuedSend = {
   toIds: string[]
@@ -326,6 +335,7 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
       server: serverUrl,
       state: status,
     })
+    if (code === 'id_taken' && (await recoverFromIdTaken())) return
     if (['auth_failed', 'id_taken', 'bad_request', 'unknown_type'].includes(code)) {
       emitDiagnostic('handshake_failed', { code, server: serverUrl })
       clearSocketTimers()
@@ -344,6 +354,8 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
 
   if (message?.t === 'challenge' && identity) {
     try {
+      const challengeSocket = socket
+      const challengeIdentity = identity
       const nonce = Uint8Array.from(atob(message.nonce), (char) => char.charCodeAt(0))
       const sig = signTomkayChallenge(identity, nonce)
       const registered = await request({
@@ -351,6 +363,7 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
         id: identity.id,
         edPub: btoa(String.fromCharCode(...identity.edPub)),
         xPub: btoa(String.fromCharCode(...identity.xPub)),
+        recovery: recoveringIdTaken || idTakenRecoveries > 0,
       })
       emitDiagnostic('register', {
         response: String(registered?.t ?? 'none'),
@@ -358,6 +371,9 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
         nonceBytes: nonce.length,
         server: serverUrl,
       })
+      // Kayıt sırasında id_taken kurtarması soketi/kimliği değiştirdiyse eski
+      // nonce ile imzalanmış auth gönderilmez.
+      if (socket !== challengeSocket || identity !== challengeIdentity || !identity) return
       send({ t: 'auth', id: identity.id, sig })
       emitDiagnostic('auth_sent', { id: identity.id, server: serverUrl })
     } catch (error) {
@@ -381,6 +397,7 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
 
   if (message?.t === 'ready') {
     reconnectAttempt = 0
+    idTakenRecoveries = 0
     lastReadyAt = Date.now()
     if (readyTimer !== null) window.clearTimeout(readyTimer)
     readyTimer = null
@@ -422,6 +439,81 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
       }
     }
     send({ t: 'ack', mid: message.mid })
+  }
+}
+
+/** localStorage'daki TÜM kayıtlı Tomkay kimliklerini siler (eski/yedekten dönen kopyalar dahil). */
+function purgeStoredIdentities(): number {
+  let removed = 0
+  try {
+    const keys: string[] = []
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index)
+      if (key && key.startsWith(IDENTITY_PREFIX)) keys.push(key)
+    }
+    keys.forEach((key) => {
+      localStorage.removeItem(key)
+      removed += 1
+    })
+  } catch {
+    /* storage unavailable */
+  }
+  return removed
+}
+
+/**
+ * `id_taken` otomatik kurtarma: eski yerel kimliği temizler, yeni anahtar
+ * çiftiyle kimliği yeniden üretir ve beklemeden yeniden bağlanıp kaydolur.
+ * Dönüş değeri true ise kurtarma başlatıldı (çağıran normal geri çekilmeyi atlar).
+ */
+async function recoverFromIdTaken(): Promise<boolean> {
+  if (stopped || recoveringIdTaken || !startedPhone) return false
+  if (idTakenRecoveries >= MAX_ID_TAKEN_RECOVERIES) {
+    emitDiagnostic('id_taken_giveup', { attempts: idTakenRecoveries, server: serverUrl })
+    return false
+  }
+  recoveringIdTaken = true
+  idTakenRecoveries += 1
+  const generation = ++connectGeneration
+  try {
+    const oldId = identity?.id ?? ''
+    const removed = purgeStoredIdentities()
+    emitDiagnostic('id_taken_recovery', { attempt: idTakenRecoveries, oldId, removed, server: serverUrl })
+
+    clearSocketTimers()
+    const current = socket
+    socket = null
+    connectInFlight = false
+    if (current) {
+      try { current.close(4004, 'id_taken_recovery') } catch { /* ignore */ }
+    }
+    pending.forEach((resolve) => resolve({ t: 'error', code: 'closed' }))
+    pending.clear()
+
+    const fresh = await createTomkayIdentity(startedPhone)
+    try {
+      localStorage.setItem(`${IDENTITY_PREFIX}${fresh.id}`, JSON.stringify(serializeTomkayIdentity(fresh)))
+    } catch {
+      /* storage unavailable: oturum boyunca bellekte tutulur */
+    }
+    if (stopped || generation !== connectGeneration) return true
+    identity = fresh
+    peers.clear()
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+    reconnectAttempt = 0
+    lastWatchSignature = ''
+    setStatus('connecting')
+    emitDiagnostic('id_taken_recovered', { id: fresh.id, server: serverUrl })
+    void connect()
+    return true
+  } catch (error) {
+    emitDiagnostic('id_taken_recovery_failed', { error: String(error), server: serverUrl })
+    return false
+  } finally {
+    recoveringIdTaken = false
   }
 }
 
@@ -659,6 +751,8 @@ export function stopTomkay(): void {
   watchIds.clear()
   lastWatchSignature = ''
   startedPhone = ''
+  idTakenRecoveries = 0
+  recoveringIdTaken = false
   setStatus('offline')
 }
 

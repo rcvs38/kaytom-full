@@ -41,6 +41,7 @@ import { getOwnPhone, OWN_PHONE_EVENT } from './ownPhone'
 import { recordDiagnostic } from './diagnostics'
 import { getActiveTomkayServerUrl, getTomkayStatus, sendTomkayPayload, tomkayIdFor } from './tomkayRelay'
 import { dialCodeFromPhone, phoneDigits, toE164 } from './phone'
+import { canonicalPeerPhone, resolvePeerPhone } from './peerTargets'
 import { uuid } from './utils'
 import { useApp } from './AppContext'
 import type { ActiveCall, CallKind, CallParticipant } from './types'
@@ -120,7 +121,7 @@ function pairKey(a: string, b: string): string {
 }
 
 export function CallProvider({ children }: { children: ReactNode }) {
-  const { me, users, mode, settings, conversations, soundEnabled, isBlocked } = useApp()
+  const { me, users, contacts, mode, settings, conversations, soundEnabled, isBlocked } = useApp()
   const [call, setCallState] = useState<ActiveCall | null>(null)
   const [muted, setMuted] = useState(false)
   const [videoEnabled, setVideoEnabled] = useState(true)
@@ -134,6 +135,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const callRef = useRef<ActiveCall | null>(null)
   const meRef = useRef(me)
   const usersRef = useRef(users)
+  const contactsRef = useRef(contacts)
   const settingsRef = useRef(settings)
   const soundRef = useRef(soundEnabled)
   const localStreamRef = useRef<MediaStream | null>(null)
@@ -162,6 +164,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   meRef.current = me
   usersRef.current = users
+  contactsRef.current = contacts
   settingsRef.current = settings
   soundRef.current = soundEnabled
 
@@ -169,6 +172,24 @@ export function CallProvider({ children }: { children: ReactNode }) {
     callRef.current = next
     setCallState(next)
   }, [])
+
+  /**
+   * Alıcının telefonunu kullanıcı kimliği + rehber + yerel e-posta + ipucundan
+   * çözer. Gönderim ve alım aynı çözümleyiciyi kullanır (simetrik hedef).
+   */
+  const peerPhone = useCallback(
+    (peerId: string, hint = ''): string =>
+      resolvePeerPhone(
+        peerId,
+        {
+          users: usersRef.current,
+          contacts: contactsRef.current,
+          ownPhone: getOwnPhone() || meRef.current?.phone || '',
+        },
+        hint || phoneByPeerRef.current.get(peerId) || '',
+      ),
+    [],
+  )
 
   /** İlk peer oluşmadan TURN yapılandırmasının hazır olmasını bekler. */
   const ensureIceConfig = useCallback(() => {
@@ -225,15 +246,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const currentUser = meRef.current
       if (!currentUser) return
       const ownPhone = getOwnPhone() || currentUser.phone || ''
-      const rawPhone =
-        receiverPhone ||
-        phoneByPeerRef.current.get(receiverId) ||
-        usersRef.current.find((user) => user.id === receiverId)?.phone ||
-        ''
-      const normalizedPhone = toE164(rawPhone, dialCodeFromPhone(ownPhone) || dialCodeFromPhone(rawPhone))
+      const normalizedPhone = peerPhone(receiverId, receiverPhone || '')
       if (phoneDigits(normalizedPhone).length >= 7) phoneByPeerRef.current.set(receiverId, normalizedPhone)
-      const finalPayload: SignalPayload =
-        kind === 'invite' && ownPhone ? { ...payload, phone: ownPhone } : payload
+      // Gönderenin numarası HER sinyalde taşınır; karşı taraf (özellikle PC→mobil)
+      // yanıtı (ringing/answer/ice) kimlik eşleşmesine bakmadan numaradan yönlendirir.
+      const senderPhone = canonicalPeerPhone(ownPhone)
+      const finalPayload: SignalPayload = senderPhone ? { ...payload, phone: senderPhone } : payload
       const row = {
         id: uuid(),
         call_id: payload.callId,
@@ -274,7 +292,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           })
       }
     },
-    [sendTomkaySignal],
+    [peerPhone, sendTomkaySignal],
   )
 
   /** ICE adaylarını 120 ms pencereyle gruplayıp tek sinyalde iletir. */
@@ -721,10 +739,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       const recipients = conversation.memberIds.filter((id) => id !== currentUser.id && !isBlocked(id))
       if (recipients.length === 0) return setError('call_no_participants')
-      const ownPhone = getOwnPhone() || currentUser.phone || ''
       recipients.forEach((id) => {
-        const rawPhone = usersRef.current.find((item) => item.id === id)?.phone || ''
-        const normalized = toE164(rawPhone, dialCodeFromPhone(ownPhone) || dialCodeFromPhone(rawPhone))
+        const normalized = peerPhone(id)
         if (phoneDigits(normalized).length >= 7) phoneByPeerRef.current.set(id, normalized)
       })
       const self: CallParticipant = {
@@ -789,11 +805,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (!settingsRef.current.allowCalls) return setError('calls_disabled')
       if (kind === 'video' && !settingsRef.current.allowVideoCalls) return setError('video_calls_disabled')
       if (isBlocked(userId)) return setError('call_no_participants')
-      const ownPhone = getOwnPhone() || currentUser.phone || ''
-      const targetPhone = toE164(
-        phone || usersRef.current.find((item) => item.id === userId)?.phone || '',
-        dialCodeFromPhone(ownPhone),
-      )
+      const targetPhone = peerPhone(userId, phone || '')
       if (phoneDigits(targetPhone).length >= 7) phoneByPeerRef.current.set(userId, targetPhone)
       const known = usersRef.current.find((item) => item.id === userId)
       const self: CallParticipant = {
@@ -1005,6 +1017,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       await ensureIceConfig()
       const current = callRef.current
       const payload = row.payload
+      // Her sinyal gönderenin numarasını taşır; yanıt hedefi buradan öğrenilir.
+      const signalPhone = canonicalPeerPhone(payload.phone ?? '', getOwnPhone() || currentUser.phone || '')
+      if (signalPhone) phoneByPeerRef.current.set(row.sender_id, signalPhone)
 
       if (row.kind === 'invite') {
         recordDiagnostic('system', {

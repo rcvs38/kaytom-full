@@ -107,9 +107,19 @@ function start(port, dbFile) {
       if (m.t === 'register') {
         if (!validId(m.id) || !validKey(m.edPub) || !validKey(m.xPub)) { console.warn('[tomkay] register bad_request'); return err('bad_request'); }
         const u = db.users[m.id];
-        if (u && (u.edPub !== m.edPub || u.xPub !== m.xPub)) { console.warn('[tomkay] register id_taken id=' + m.id); err('id_taken'); return ws.close(4003, 'id_taken'); }
+        if (u && (u.edPub !== m.edPub || u.xPub !== m.xPub)) {
+          if (m.recovery) {
+            console.log('[tomkay] register recovery id=' + m.id);
+            db.users[m.id] = { edPub: m.edPub, xPub: m.xPub, created: Date.now(), recovered: true };
+            dirty = true;
+          } else {
+            console.warn('[tomkay] register id_taken id=' + m.id);
+            err('id_taken');
+            return ws.close(4003, 'id_taken');
+          }
+        }
         if (!u) { db.users[m.id] = { edPub: m.edPub, xPub: m.xPub, created: Date.now() }; dirty = true; }
-        console.log('[tomkay] register ok id=' + m.id + (u ? ' existing' : ' new'));
+        console.log('[tomkay] register ok id=' + m.id + (u ? (m.recovery ? ' recovered' : ' existing') : ' new'));
         return send(ws, { t: 'registered', id: m.id, r: m.r });
       }
       if (m.t === 'auth') {

@@ -58,6 +58,9 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
   const timerRef = useRef<number | null>(null)
   const dragStart = useRef<number>(0)
   const dragCancelled = useRef(false)
+  /** Sürükleyerek iptal yalnızca düğme dışında basılı tutulurken çalışır. */
+  const dragging = useRef(false)
+  const finishing = useRef(false)
   const holdStart = useRef(0)
   const starting = useRef(false)
   const micApproved = useRef(false)
@@ -168,6 +171,9 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
   }
 
   const finishRecording = async (send: boolean) => {
+    // Çift tıklama / hızlı art arda "Durdur" aynı kaydı iki kez kapatmasın.
+    if (finishing.current) return
+    finishing.current = true
     if (timerRef.current) window.clearInterval(timerRef.current)
     timerRef.current = null
     try {
@@ -179,6 +185,7 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
         show(t(code === 'empty-recording' ? 'errors.recordingEmpty' : 'errors.recordingFailed'), 'error')
       }
     } finally {
+      finishing.current = false
       setRecording(false)
       setRecordingTime(0)
     }
@@ -256,13 +263,24 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
   }
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    // Düğmelere (İptal / Gönder) basış sürükleme sayılmaz.
+    const onButton = (event.target as HTMLElement | null)?.closest('button') !== null
+    dragging.current = !onButton
     dragStart.current = event.clientX
     dragCancelled.current = false
   }
 
+  const onPointerEnd = () => {
+    dragging.current = false
+  }
+
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    // Fare yalnızca üzerinden geçerken (basılı değilken) kaydı iptal etmemeli;
+    // Electron'da bu, kaydı kendiliğinden bozuyordu.
+    if (!dragging.current || event.buttons === 0) return
     if (event.clientX < dragStart.current - 90 && !dragCancelled.current) {
       dragCancelled.current = true
+      dragging.current = false
       recorderRef.current.cancel()
       if (timerRef.current) window.clearInterval(timerRef.current)
       setRecording(false)
@@ -374,6 +392,8 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
         className="flex select-none items-center gap-3 border-t border-line bg-surface px-4 py-3 safe-bottom"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={onPointerEnd}
       >
         <button type="button" disabled={sending} onClick={() => void finishRecording(false)} className="flex h-10 items-center justify-center rounded-xl bg-rose-500/10 px-3 text-xs font-semibold text-rose-500 disabled:opacity-50">
           {t('translate.cancelRecording')}
