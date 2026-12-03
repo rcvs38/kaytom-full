@@ -84,6 +84,21 @@ create table if not exists public.contacts (
   created_at timestamptz not null default now()
 );
 
+-- Status (Durum) tablosu - Kullanıcıların 24 saatlik durum paylaşımları
+create table if not exists public.user_statuses (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  kind text not null default 'text' check (kind in ('text', 'image', 'video')),
+  content text not null default '', -- Durum metni veya medya URL'si
+  bg_color text not null default '#2196F3', -- Metin durumları için arkaplan rengi
+  audience jsonb default '[]', -- Durumu görebilecek kişi listesi (boş [] = herkes)
+  viewers jsonb default '[]', -- Durumu gören kullanıcılar
+  media_ready boolean not null default true, -- Medya yüklendi mi?
+  expires_at timestamptz not null default (now() + interval '24 hours'),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 -- Mevcut kurulumların yeni alanları almasını garanti et.
 alter table public.messages add column if not exists location jsonb;
 alter table public.messages drop constraint if exists messages_kind_check;
@@ -191,6 +206,7 @@ alter table public.messages enable row level security;
 alter table public.message_receipts enable row level security;
 alter table public.typing enable row level security;
 alter table public.contacts enable row level security;
+alter table public.user_statuses enable row level security;
 
 -- Profiles: herkes okuyabilir (kullanıcı arama), sadece kendisi güncelleyebilir.
 drop policy if exists "profiles_select" on public.profiles;
@@ -451,7 +467,7 @@ end $$;
 -- ---------------------------------------------------------------------
 -- KAYTOM otomatik olarak profil oluşturur. Buraya manuel veri eklemeye gerek yoktur.
 
--- Tamamlandı: KAYTOM için 7 tablo, RLS, trigger, storage, konum, kişiler ve realtime hazır.
+-- Tamamlandı: KAYTOM için tüm tablolar, RLS, trigger, storage, konum, kişiler, durumlar ve realtime hazır.
 
 -- ---------------------------------------------------------------------
 -- 8. ARAMA, YÖNETİCİ AYARLARI VE ROLLER
@@ -574,6 +590,41 @@ begin
     end if;
   end loop;
 end $$;
+
+-- Status RLS politikaları
+-- Durumları görebilir: Durum sahibi ve durumun audience listesinde olanlar veya audience boşsa herkes
+drop policy if exists "statuses_select_viewable" on public.user_statuses;
+create policy "statuses_select_viewable" on public.user_statuses
+  for select to authenticated using (
+    user_id = auth.uid() or 
+    expires_at > now() and (
+      audience = '[]'::jsonb or 
+      audience::jsonb @> jsonb_build_array(auth.uid())
+    )
+  );
+
+-- Durum ekleyebilir: Sadece kendi durumunu
+drop policy if exists "statuses_insert_own" on public.user_statuses;
+create policy "statuses_insert_own" on public.user_statuses
+  for insert to authenticated with check (user_id = auth.uid());
+
+-- Durum güncelleyebilir: Sadece kendi durumunu
+drop policy if exists "statuses_update_own" on public.user_statuses;
+create policy "statuses_update_own" on public.user_statuses
+  for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Durum silebilir: Sadece kendi durumunu
+drop policy if exists "statuses_delete_own" on public.user_statuses;
+create policy "statuses_delete_own" on public.user_statuses
+  for delete to authenticated using (user_id = auth.uid());
+
+-- Status tablosunu realtime publication'a ekle
+if not exists (
+  select 1 from pg_publication_tables
+  where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'user_statuses'
+) then
+  alter publication supabase_realtime add table public.user_statuses;
+end if;
 
 -- İlk yöneticiyi kendiniz atayın (Supabase SQL Editor):
 -- update public.profiles set role = 'admin' where email = 'sizin@eposta.com';

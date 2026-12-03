@@ -1,4 +1,6 @@
 import { Capacitor } from '@capacitor/core'
+import { getKxPrefs } from './kx/prefs'
+import { CALL_TONES, CALL_VIBRATION, playNotes, vibrate } from './kx/tones'
 
 export async function requestNotificationPermission(): Promise<boolean> {
   if (Capacitor.isNativePlatform()) {
@@ -135,33 +137,24 @@ export function startIncomingRingtone() {
   const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!Context) return
   ringbackContext ??= new Context()
+  const prefs = getKxPrefs().notifications
+  if (!prefs.calls) return
+  const tone = CALL_TONES[prefs.callTone] ?? CALL_TONES.classic
   const cycle = () => {
     const ctx = ringbackContext
     if (!ctx) return
     if (ctx.state === 'suspended') void ctx.resume()
-    const now = ctx.currentTime
-    ;[660, 880].forEach((frequency) => {
-      const oscillator = ctx.createOscillator()
-      const gain = ctx.createGain()
-      oscillator.type = 'sine'
-      oscillator.frequency.value = frequency
-      gain.gain.setValueAtTime(0.0001, now)
-      gain.gain.exponentialRampToValueAtTime(0.1, now + 0.04)
-      gain.gain.setValueAtTime(0.1, now + 0.9)
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.05)
-      oscillator.connect(gain)
-      gain.connect(ctx.destination)
-      oscillator.start(now)
-      oscillator.stop(now + 1.1)
-    })
+    playNotes(tone.notes, 0.1)
+    if (getKxPrefs().notifications.callVibrate) vibrate(CALL_VIBRATION)
   }
   cycle()
-  incomingTimer = window.setInterval(cycle, 3000)
+  incomingTimer = window.setInterval(cycle, tone.cycleMs)
 }
 
 export function stopIncomingRingtone() {
   if (incomingTimer !== null) {
     window.clearInterval(incomingTimer)
     incomingTimer = null
+    vibrate(0)
   }
 }

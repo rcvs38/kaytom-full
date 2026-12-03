@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session, shell, Menu, nativeImage, ipcMain, safeStorage } = require('electron')
+const { app, BrowserWindow, session, shell, Menu, nativeImage, ipcMain, safeStorage, desktopCapturer, dialog } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const http = require('node:http')
@@ -472,6 +472,32 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
       const allowed = ['media', 'mediaKeySystem', 'notifications'].includes(permission)
       callback(allowed && webContents === mainWindow?.webContents)
+    })
+    // Arama sırasında "Ekran Paylaşımı": paylaşılacak ekran/pencere kullanıcıya sorulur.
+    session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+      try {
+        const trusted = request.frame?.url ? isTrustedSender({ senderFrame: request.frame }) : true
+        if (!trusted) return callback({})
+        const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
+        const choices = [...sources.filter((item) => item.id.startsWith('screen:')), ...sources.filter((item) => item.id.startsWith('window:'))].slice(0, 8)
+        if (choices.length === 0) return callback({})
+        let selected = choices[0]
+        if (choices.length > 1) {
+          const answer = await dialog.showMessageBox(mainWindow ?? undefined, {
+            type: 'question',
+            title: 'KAYTOM',
+            message: 'Paylaşılacak ekranı veya pencereyi seçin',
+            buttons: [...choices.map((item) => item.name.slice(0, 60)), 'İptal'],
+            cancelId: choices.length,
+            defaultId: 0,
+          })
+          if (answer.response >= choices.length) return callback({})
+          selected = choices[answer.response]
+        }
+        callback({ video: selected })
+      } catch {
+        callback({})
+      }
     })
     startRelay()
     startTomkayRelay()

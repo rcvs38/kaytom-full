@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Info, Languages, Phone, Search, Video, X } from 'lucide-react'
+import { ArrowLeft, Check, Info, Languages, Phone, Search, Timer, Video, X } from 'lucide-react'
 import { isMember, memberRole, useApp, useMessages, useTypingUsers } from '../lib/AppContext'
 import { useCall } from '../lib/CallContext'
 import { setChatPrefs, useChatPrefs, type ReadSpeed } from '../lib/chatPrefs'
+import { effectiveDisappearing, useChatMeta } from '../lib/kx/chatMeta'
+import { useKxBlobUrl } from '../lib/kx/media'
+import { DISAPPEARING_OPTIONS, useKxPrefs } from '../lib/kx/prefs'
+import { canSeePeer } from '../lib/kx/privacy'
+import { durationLabel } from './kx/settings/PrivacyPage'
+import { Sheet } from './kx/ui'
 import { TRANSLATION_LANGUAGES } from '../lib/languages'
 import { stopSpeaking } from '../lib/speech'
 import type { Conversation, Message } from '../lib/types'
@@ -16,7 +22,7 @@ import {
   isSameDay,
 } from '../lib/utils'
 import { Avatar } from './Avatar'
-import { Composer } from './Composer'
+import { Composer, type EditingState } from './Composer'
 import { GroupDrawer } from './GroupDrawer'
 import { MediaViewer } from './MediaViewer'
 import { MessageBubble } from './MessageBubble'
@@ -29,9 +35,17 @@ interface Props {
 
 export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
   const { t, i18n } = useTranslation()
-  const { me, users, setActiveId, settings, isBlocked } = useApp()
+  const { me, users, setActiveId, settings, isBlocked, setDisappearing } = useApp()
   const { startCall } = useCall()
   const prefs = useChatPrefs()
+  const kxPrefs = useKxPrefs()
+  const chatMeta = useChatMeta()
+  const [editing, setEditing] = useState<EditingState | null>(null)
+  const [timerOpen, setTimerOpen] = useState(false)
+  const wallpaperBlob = useKxBlobUrl(
+    kxPrefs.chats.wallpaper.kind === 'custom' ? 'wallpaper' : undefined,
+    Number(kxPrefs.chats.wallpaper.value) || 0,
+  )
   const messages = useMessages(conversation?.id ?? null)
   const typingUsers = useTypingUsers(conversation?.id ?? null, me?.id)
   const [replyTo, setReplyTo] = useState<Message | null>(null)
@@ -56,6 +70,8 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
 
   useEffect(() => {
     setReplyTo(null)
+    setEditing(null)
+    setTimerOpen(false)
     setSearch('')
     setSearchOpen(false)
     setDrawerOpen(false)
@@ -77,6 +93,14 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
   const otherBlocked = !conversation.isGroup && Boolean(other && isBlocked(other.id))
   const canSend = isMember(conversation, me?.id) && !otherBlocked
   const admin = memberRole(conversation, me?.id) === 'admin'
+  const disappearing = chatMeta[conversation.id]?.disappearing ?? effectiveDisappearing(conversation.id)
+  const wallpaper = kxPrefs.chats.wallpaper
+  const wallpaperStyle =
+    wallpaper.kind === 'color' || wallpaper.kind === 'gradient'
+      ? { background: wallpaper.value }
+      : wallpaper.kind === 'custom' && wallpaperBlob
+        ? { backgroundImage: `url(${wallpaperBlob})`, backgroundSize: 'cover', backgroundPosition: 'center' }
+        : undefined
 
   const subtitle = () => {
     if (typingUsers.length > 0) {
@@ -87,7 +111,9 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
       )
     }
     if (conversation.isGroup) return t('chat.membersCount', { count: conversation.memberIds.length })
-    if (other?.isOnline) return t('status.online')
+    // Karşı tarafın gizlilik tercihleri (Hiçkimse) çevrimiçi/son görülme bilgisini gizler.
+    if (other?.isOnline && canSeePeer(other.phone, 'online')) return t('status.online')
+    if (!canSeePeer(other?.phone, 'lastSeen')) return ''
     if (!other?.lastSeen) return t('status.offline')
     const minutes = Math.round((Date.now() - new Date(other.lastSeen).getTime()) / 60_000)
     if (minutes < 1) return t('common.justNow')
@@ -105,10 +131,17 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
           <ArrowLeft className="h-5 w-5" />
         </button>
         <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => setDrawerOpen(true)}>
-          <Avatar src={conversationAvatar(conversation, users, me?.id ?? '')} name={title} online={conversation.isGroup ? undefined : other?.isOnline} />
+          <Avatar
+            src={!conversation.isGroup && !canSeePeer(other?.phone, 'photo') ? undefined : conversationAvatar(conversation, users, me?.id ?? '')}
+            name={title}
+            online={conversation.isGroup ? undefined : Boolean(other?.isOnline) && canSeePeer(other?.phone, 'online') ? true : canSeePeer(other?.phone, 'online') ? false : undefined}
+          />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm font-bold">{title}</span>
-            <span className="block truncate text-xs text-muted">{subtitle()}</span>
+            <span className="flex items-center gap-1 truncate text-xs text-muted">
+              {disappearing > 0 && <Timer className="h-3 w-3 shrink-0 text-brand" aria-label={t('kx.disappear.title')} />}
+              <span className="truncate">{subtitle()}</span>
+            </span>
           </span>
         </button>
         {canSend && !otherBlocked && settings.allowCalls && (!conversation.isGroup || settings.allowGroupCalls) && (
@@ -143,6 +176,16 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
           title={t('translate.title')}
         >
           <Languages className="h-5 w-5" />
+        </button>
+        <button
+          type="button"
+          className={cn('icon-btn', disappearing > 0 && 'text-brand')}
+          onClick={() => setTimerOpen(true)}
+          aria-label={t('kx.disappear.title')}
+          title={t('kx.disappear.title')}
+          data-testid="disappearing-button"
+        >
+          <Timer className="h-5 w-5" />
         </button>
         <button type="button" className="icon-btn" onClick={() => setSearchOpen((open) => !open)} aria-label={t('chat.searchInChat')}>
           {searchOpen ? <X className="h-5 w-5" /> : <Search className="h-5 w-5" />}
@@ -233,7 +276,7 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
         </div>
       )}
 
-      <div ref={listRef} className="chat-wallpaper relative flex-1 overflow-y-auto">
+      <div ref={listRef} className={cn('relative flex-1 overflow-y-auto', !wallpaperStyle && 'chat-wallpaper')} style={wallpaperStyle} data-testid="chat-list">
         <div className="pointer-events-none absolute inset-0 opacity-[0.035]" style={{ backgroundImage: 'radial-gradient(#00B4D8 1px, transparent 1px)', backgroundSize: '22px 22px' }} />
         <div className="relative min-h-full pb-4 pt-5">
           {filtered.length === 0 && (
@@ -261,7 +304,19 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
                     </span>
                   </div>
                 )}
-                <MessageBubble message={message} conversation={conversation} onReply={setReplyTo} onMedia={setMedia} />
+                <MessageBubble
+                  message={message}
+                  conversation={conversation}
+                  onReply={(target) => {
+                    setEditing(null)
+                    setReplyTo(target)
+                  }}
+                  onMedia={setMedia}
+                  onEdit={(target, body) => {
+                    setReplyTo(null)
+                    setEditing({ message: target, body })
+                  }}
+                />
               </div>
             )
           })}
@@ -280,7 +335,35 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
         </div>
       </div>
 
-      <Composer conversationId={conversation.id} replyTo={replyTo} onCancelReply={() => setReplyTo(null)} canSend={canSend} />
+      <Composer
+        conversationId={conversation.id}
+        replyTo={replyTo}
+        onCancelReply={() => setReplyTo(null)}
+        canSend={canSend}
+        editing={editing}
+        onCancelEdit={() => setEditing(null)}
+      />
+
+      <Sheet open={timerOpen} onClose={() => setTimerOpen(false)} title={t('kx.disappear.title')} z={90}>
+        <p className="mb-3 text-xs leading-5 text-muted">{t('kx.disappear.hint')}</p>
+        <div className="-mx-2" data-testid="disappearing-options">
+          {DISAPPEARING_OPTIONS.map((value) => (
+            <button
+              key={value}
+              type="button"
+              data-testid={`disappear-${value}`}
+              onClick={() => {
+                setTimerOpen(false)
+                if (value !== disappearing) void setDisappearing(conversation.id, value)
+              }}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-semibold transition hover:bg-hoverbg"
+            >
+              <span className="min-w-0 flex-1">{durationLabel(value, t)}</span>
+              {disappearing === value && <Check className="h-4 w-4 text-brand" />}
+            </button>
+          ))}
+        </div>
+      </Sheet>
 
       <GroupDrawer
         open={drawerOpen}

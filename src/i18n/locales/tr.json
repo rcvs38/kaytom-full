@@ -134,6 +134,7 @@
   "sidebar": {
     "chats": "Sohbetler",
     "newChat": "Yeni sohbet",
+    "newChatTooltip": "Yeni kişi ekle veya sohbet başlat",
     "newGroup": "Yeni grup",
     "searchPlaceholder": "Sohbet veya mesaj ara",
     "noConversations": "Henüz sohbet yok",
@@ -147,7 +148,7 @@
     "allContacts": "Tüm kişiler",
     "contacts": "Kişiler",
     "selectContact": "Mesajlaşmak için bir kişi seç",
-    "noContacts": "Kişi bulunamadı",
+    "noContacts": "KAYTOM kullanıcısı bulunamadı",
     "unreadMessages": "{{count}} okunmamış mesaj",
     "lastMessageYou": "Sen: {{text}}",
     "lastMessageVoice": "Sesli mesaj",
@@ -155,7 +156,8 @@
     "lastMessageVideo": "Video",
     "lastMessageFile": "Dosya",
     "pinned": "Sabitlenen",
-    "onlineNow": "{{count}} çevrimiçi"
+    "onlineNow": "{{count}} çevrimiçi",
+    "calls": "Aramalar"
   },
   "chat": {
     "typeMessage": "Bir mesaj yaz...",
@@ -338,7 +340,7 @@
     "createButton": "Grup oluştur",
     "addMemberTitle": "Üye ekle",
     "searchUsers": "Kişi ara",
-    "noUsers": "Kişi bulunamadı",
+    "noUsers": "KAYTOM kullanıcısı bulunamadı",
     "createFailed": "Grup oluşturulamadı",
     "editTitle": "Grubu düzenle",
     "saveButton": "Değişiklikleri kaydet",
@@ -428,6 +430,7 @@
     "selectContact": "Seçmek için dokun",
     "selected": "{{name}} seçildi",
     "inviteToCall": "Aramak için davet et",
+    "inviteToUse": "Bu numara KAYTOM'da kayıtlı değil. Arkadaşını davet ederek arama yapabilirsin.",
     "addedToDevice": "Kişi telefonuna kaydedildi.",
     "permissionRequired": "Rehber izni reddedildi. Telefonun Ayarlar → Uygulamalar → KAYTOM → İzinler bölümünden Kişiler iznini açıp tekrar deneyin.",
     "retryPermission": "İzin Ver / Yenile",
@@ -705,5 +708,47 @@
     "lockNow": "Şimdi kilitle",
     "decrypting": "Şifre çözülüyor",
     "decryptFailed": "Şifre çözülemedi (anahtar yok)"
+  },
+  "chatMenu": {
+    "title": "Sohbet seçenekleri",
+    "deleteChat": "Sohbeti Sil",
+    "deleteChatDesc": "Kişi listede kalır, bu kişiyle tüm mesaj geçmişi silinir.",
+    "deleteContact": "Kişiyi Sil",
+    "deleteContactDesc": "Kişiyi kişiler listesinden kaldırır, mesajlar kalır.",
+    "deleteBoth": "Sohbeti ve Kişiyi Sil",
+    "deleteBothDesc": "Mesaj geçmişini ve kişiyi tamamen siler.",
+    "confirmChat": "Bu sohbetteki tüm mesajlar silinsin mi?",
+    "confirmContact": "Kişi kişiler listesinden kaldırılsın mı?",
+    "confirmBoth": "Bu sohbet ve kişi tamamen silinsin mi?",
+    "doneChat": "Sohbet geçmişi silindi.",
+    "doneContact": "Kişi listeden kaldırıldı.",
+    "doneBoth": "Sohbet ve kişi silindi.",
+    "failed": "Silme işlemi başarısız oldu."
+  },
+  "calls": {
+    "title": "Aramalar",
+    "subtitle": "Gelen, giden ve cevapsız tüm aramaların.",
+    "incoming": "Gelen",
+    "outgoing": "Geden",
+    "missed": "Cevapsız",
+    "declined": "Reddedildi",
+    "cancelled": "İptal edildi",
+    "audio": "Sesli Arama",
+    "video": "Görüntülü Arama",
+    "emptyTitle": "Henüz arama yok",
+    "emptyDesc": "Sesli veya görüntülü arama yaptığında kayıtlar burada görünür.",
+    "delete": "Kaydı sil",
+    "clear": "Tümünü temizle",
+    "confirmClear": "Tüm arama kayıtları silinsin mi?",
+    "deleted": "Arama kaydı silindi.",
+    "cleared": "Arama kayıtları temizlendi.",
+    "unknown": "Bilinmeyen kişi"
+  },
+  "newChat": {
+    "searchOrPhone": "İsim, e-posta veya telefon numarası ara",
+    "addNonContact": "Rehberde olmayan kişiyi ekle",
+    "saveToContacts": "Kişilerime kaydet",
+    "startChat": "Sohbet başlat",
+    "existingContacts": "Mevcut KAYTOM kullanıcıları"
   }
 }

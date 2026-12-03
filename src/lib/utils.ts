@@ -58,6 +58,14 @@ export function formatDate(iso: string, lang = 'tr'): string {
   }
 }
 
+/** Arama kayıtlarında istenen `03.12.2026 02:35` biçimi. */
+export function formatDateTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (value: number) => value.toString().padStart(2, '0')
+  return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 export function isSameDay(a: Date, b: Date): boolean {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
 }
@@ -103,6 +111,11 @@ export function lastMessagePreview(message: Message | undefined, mine: boolean, 
 }
 
 function shortPreview(message: Message, t: (key: string) => string): string {
+  if (message.meta?.viewOnce) return `1️⃣ ${t(message.meta.viewOnceOpened ? 'kx.viewOnce.opened' : 'kx.viewOnce.label')}`
+  if (message.kind === 'contact') return `👤 ${message.meta?.contact?.name || t('kx.contactCard.title')}`
+  if (message.kind === 'poll') return `📊 ${message.meta?.poll?.question || t('kx.poll.title')}`
+  if (message.kind === 'event') return `📅 ${message.meta?.event?.title || t('kx.event.title')}`
+  if (message.kind === 'video' && message.meta?.round) return `⭕ ${t('kx.videoNote.label')}`
   if (message.kind === 'image') return `📷 ${t('chat.image')}`
   if (message.kind === 'video') return `🎬 ${t('chat.video')}`
   if (message.kind === 'file') return `📎 ${t('chat.file')}`

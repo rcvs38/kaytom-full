@@ -51,7 +51,10 @@ export function toE164(value: string, defaultDialCode = ''): string {
   if (hasInternationalPrefix) return `+${digits}`
   if (fallback && digits.length > fallback.length + 5 && digits.startsWith(fallback)) return `+${digits}`
   if (fallback && digits.startsWith('0')) return `+${fallback}${digits.slice(1)}`
-  if (fallback && digits.length <= 10 && !digits.startsWith(fallback)) return `+${fallback}${digits}`
+  // Ulusal numara baştaki 0 olmadan da girilebilir (örn. DE 159 01068747).
+  // Almanya'da abone numarası 11 haneye kadar çıkabildiği için eski `<= 10`
+  // sınırı bu numaraları yanlışlıkla "+1..." olarak yorumluyordu.
+  if (fallback && digits.length <= 11 && !digits.startsWith(fallback)) return `+${fallback}${digits}`
   return `+${digits}`
 }
 

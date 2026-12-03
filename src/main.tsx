@@ -5,6 +5,7 @@ import './index.css'
 import { AppProvider } from './lib/AppContext'
 import { CallProvider } from './lib/CallContext'
 import { ToastProvider } from './components/Toast'
+import { KxProvider } from './lib/kx/KxProvider'
 import App from './App'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
@@ -12,7 +13,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <AppProvider>
       <CallProvider>
         <ToastProvider>
-          <App />
+          <KxProvider>
+            <App />
+          </KxProvider>
         </ToastProvider>
       </CallProvider>
     </AppProvider>

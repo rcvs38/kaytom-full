@@ -155,7 +155,8 @@
     "lastMessageVideo": "Video",
     "lastMessageFile": "File",
     "pinned": "Pinned",
-    "onlineNow": "{{count}} online"
+    "onlineNow": "{{count}} online",
+    "calls": "Calls"
   },
   "chat": {
     "typeMessage": "Type a message...",
@@ -705,5 +706,47 @@
     "lockNow": "Lock now",
     "decrypting": "Decrypting",
     "decryptFailed": "Could not decrypt (key missing)"
+  },
+  "chatMenu": {
+    "title": "Chat options",
+    "deleteChat": "Delete chat",
+    "deleteChatDesc": "The contact stays; the entire message history is deleted.",
+    "deleteContact": "Delete contact",
+    "deleteContactDesc": "Removes the contact from the list; messages stay.",
+    "deleteBoth": "Delete chat and contact",
+    "deleteBothDesc": "Deletes the message history and the contact completely.",
+    "confirmChat": "Delete all messages in this chat?",
+    "confirmContact": "Remove the contact from the list?",
+    "confirmBoth": "Delete this chat and the contact completely?",
+    "doneChat": "Chat history deleted.",
+    "doneContact": "Contact removed.",
+    "doneBoth": "Chat and contact deleted.",
+    "failed": "Delete failed."
+  },
+  "calls": {
+    "title": "Calls",
+    "subtitle": "All incoming, outgoing and missed calls.",
+    "incoming": "Incoming",
+    "outgoing": "Outgoing",
+    "missed": "Missed",
+    "declined": "Declined",
+    "cancelled": "Cancelled",
+    "audio": "Voice call",
+    "video": "Video call",
+    "emptyTitle": "No calls yet",
+    "emptyDesc": "Voice and video calls will be saved here.",
+    "delete": "Delete entry",
+    "clear": "Clear all",
+    "confirmClear": "Delete all call entries?",
+    "deleted": "Call entry deleted.",
+    "cleared": "Call entries cleared.",
+    "unknown": "Unknown contact"
+  },
+  "newChat": {
+    "searchOrPhone": "Search name, email or phone number",
+    "addNonContact": "Add non-contact person",
+    "saveToContacts": "Save to my contacts",
+    "startChat": "Start chat",
+    "existingContacts": "Existing KAYTOM users"
   }
 }

@@ -25,7 +25,9 @@ if ($LASTEXITCODE -ne 0) { throw 'cap sync basarisiz.' }
 Write-Host '[3/3] APK derleniyor (debug - dogrudan kurulum icin)...'
 Push-Location 'android'
 try {
-  .\gradlew.bat assembleDebug --no-daemon
+  # stderr'i stdout'a birlestir: javac'in "veraltete API" notu PowerShell
+  # tarafindan hata gibi algilanip derlemeyi yarida kesmesin.
+  cmd /c '.\gradlew.bat assembleDebug --no-daemon 2>&1'
   if ($LASTEXITCODE -ne 0) { throw 'Gradle derlemesi basarisiz.' }
 } finally {
   Pop-Location

@@ -1,6 +1,7 @@
 package com.kaytom.app;
 
 import android.Manifest;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -8,6 +9,7 @@ import android.util.Log;
 import android.webkit.GeolocationPermissions;
 import android.webkit.PermissionRequest;
 import android.webkit.WebSettings;
+import android.webkit.WebView;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -39,6 +41,13 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Yalnizca debug derlemesinde WebView'u Chrome DevTools ile incelemeye
+        // izin ver; yayin (release) derlemesinde uzaktan hata ayiklama kapali kalir.
+        boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (debuggable) {
+            WebView.setWebContentsDebuggingEnabled(true);
+            Log.i(TAG, "WebView remote debugging enabled (debug build)");
+        }
         // Capacitor eklentileri Bridge olusturulmadan once kaydedilir; cap sync
         // capacitor.plugins.json dosyasini yeniden urettigi icin yerel eklentiyi
         // burada register etmek zorunludur.

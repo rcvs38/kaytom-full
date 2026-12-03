@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, Mic, MicOff, PhoneIncoming, PhoneOff, Search, UserPlus, Video, VideoOff, Volume2, VolumeX, X } from 'lucide-react'
+import { Check, Mic, MicOff, PhoneIncoming, PhoneOff, ScreenShare, ScreenShareOff, Search, UserPlus, Video, VideoOff, Volume2, VolumeX, X } from 'lucide-react'
 import { useApp } from '../lib/AppContext'
 import { useCall } from '../lib/CallContext'
 import { setSpeakerphone } from '../lib/permissions'
@@ -36,6 +36,10 @@ export function CallOverlay() {
     toggleVideo,
     toggleSpeaker,
     clearError,
+    screenSharing,
+    screenStream,
+    startScreenShare,
+    stopScreenShare,
   } = useCall()
   const localVideoRef = useRef<HTMLVideoElement | null>(null)
   const remoteVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({})
@@ -49,8 +53,17 @@ export function CallOverlay() {
   const candidates = useMemo<AppUser[]>(() => {
     if (!call) return []
     const conversation = conversations.find((item) => item.id === call.conversationId)
-    if (!conversation) return users.filter((user) => user.id !== me?.id && !call.participants.some((p) => p.id === user.id))
     const inCall = new Set(call.participants.map((participant) => participant.id))
+    // Birebir arama veya arama bağlantısı: tüm kayıtlı kişilerden katılımcı eklenebilir.
+    if (!conversation || !conversation.isGroup) {
+      return users.filter(
+        (user) =>
+          user.id !== me?.id &&
+          !inCall.has(user.id) &&
+          !isBlocked(user.id) &&
+          user.displayName.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+      )
+    }
     return users.filter(
       (user) =>
         conversation.memberIds.includes(user.id) &&
@@ -72,10 +85,10 @@ export function CallOverlay() {
   useEffect(() => {
     const element = localVideoRef.current
     if (element) {
-      element.srcObject = localStream
+      element.srcObject = screenStream ?? localStream
       void element.play().catch(() => undefined)
     }
-  }, [localStream])
+  }, [localStream, screenStream, screenSharing, call?.participants])
 
   useEffect(() => {
     Object.entries(remoteVideoRefs.current).forEach(([id, element]) => {
@@ -140,8 +153,9 @@ export function CallOverlay() {
 
   const renderTile = (participant: CallParticipant) => {
     const isSelf = participant.id === selfId
-    const stream = isSelf ? localStream : remoteStreams[participant.id]
-    const hasVideo = call.kind === 'video' && Boolean(stream?.getVideoTracks().length)
+    const stream = isSelf ? (screenStream ?? localStream) : remoteStreams[participant.id]
+    const sharing = Boolean(participant.screenSharing) || (isSelf && screenSharing)
+    const hasVideo = (call.kind === 'video' || sharing) && Boolean(stream?.getVideoTracks().length)
     const connected = participant.connection === 'connected'
     return (
       <div
@@ -164,7 +178,7 @@ export function CallOverlay() {
               const element = isSelf ? localVideoRef.current : remoteVideoRefs.current[participant.id]
               if (element) void element.play().catch(() => undefined)
             }}
-            className="h-full w-full object-cover"
+            className={cn('h-full w-full', sharing ? 'bg-black object-contain' : 'object-cover')}
           />
         ) : (
           <div className="flex flex-col items-center gap-2 px-3 text-center">
@@ -186,8 +200,14 @@ export function CallOverlay() {
         {hasVideo && (
           <div className="absolute bottom-2 left-2 flex items-center gap-1.5 rounded-full bg-black/50 px-2.5 py-1 text-[11px] text-white">
             {participant.muted && <MicOff className="h-3 w-3" />}
+            {sharing && <ScreenShare className="h-3 w-3" />}
             {isSelf ? `${participant.name} (${t('chat.you')})` : participant.name}
           </div>
+        )}
+        {!hasVideo && sharing && (
+          <span className="absolute left-2 top-2 flex items-center gap-1 rounded-full bg-brand px-2 py-0.5 text-[10px] font-semibold text-white">
+            <ScreenShare className="h-3 w-3" /> {t('kx.call.sharing')}
+          </span>
         )}
       </div>
     )
@@ -255,7 +275,7 @@ export function CallOverlay() {
               }}
             />
           ))}
-          <footer className="safe-bottom flex items-center justify-center gap-3 border-t border-white/10 bg-black/20 px-4 py-5">
+          <footer className="safe-bottom flex flex-wrap items-center justify-center gap-2.5 border-t border-white/10 bg-black/20 px-3 py-4 sm:gap-3 sm:px-4 sm:py-5">
             <button
               type="button"
               onClick={toggleMute}
@@ -281,7 +301,21 @@ export function CallOverlay() {
             >
               {speakerEnabled ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
             </button>
-            {call.isGroup && call.status === 'active' && (
+            {call.status === 'active' && (
+              <button
+                type="button"
+                onClick={() => (screenSharing ? stopScreenShare() : void startScreenShare())}
+                className={cn(
+                  'flex h-12 w-12 items-center justify-center rounded-full transition',
+                  screenSharing ? 'bg-brand text-white' : 'bg-white/10 hover:bg-white/20',
+                )}
+                aria-label={screenSharing ? t('kx.call.stopShare') : t('kx.call.shareScreen')}
+                title={screenSharing ? t('kx.call.stopShare') : t('kx.call.shareScreen')}
+              >
+                {screenSharing ? <ScreenShareOff className="h-5 w-5" /> : <ScreenShare className="h-5 w-5" />}
+              </button>
+            )}
+            {call.status === 'active' && (
               <button
                 type="button"
                 onClick={() => setAddOpen(true)}
@@ -365,10 +399,12 @@ export function CallOverlay() {
                   )}
                 </div>
                 <div className="border-t border-line px-5 py-4">
-                  <label className="mb-3 flex items-center gap-2 text-xs text-muted">
-                    <input type="checkbox" checked={addToChat} onChange={(event) => setAddToChat(event.target.checked)} />
-                    {t('call.addToChat')}
-                  </label>
+                  {conversations.find((item) => item.id === call.conversationId)?.isGroup && (
+                    <label className="mb-3 flex items-center gap-2 text-xs text-muted">
+                      <input type="checkbox" checked={addToChat} onChange={(event) => setAddToChat(event.target.checked)} />
+                      {t('call.addToChat')}
+                    </label>
+                  )}
                   <button
                     type="button"
                     disabled={adding || selected.length === 0}
@@ -376,7 +412,7 @@ export function CallOverlay() {
                       setAdding(true)
                       void addCallParticipants(selected)
                         .then(async () => {
-                          if (addToChat && call?.isGroup) {
+                          if (addToChat && conversations.find((item) => item.id === call?.conversationId)?.isGroup) {
                             await Promise.all(selected.map((id) => addMember(call.conversationId, id).catch(() => undefined)))
                           }
                           show(t('call.participantAdded', { name: selected.map((id) => users.find((user) => user.id === id)?.displayName ?? id).join(', ') }))

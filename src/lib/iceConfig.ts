@@ -53,7 +53,11 @@ interface TurnProvider {
 }
 
 const CACHE_TTL_MS = 10 * 60 * 1000
-const PROBE_TIMEOUT_MS = 1_800
+/**
+ * TURN sınaması için üst sınır. Eski 1.8 sn değeri, yavaş mobil ağlarda ve
+ * Render/relay gecikmelerinde relay adayı gelmeden testi "başarısız" bitiriyordu.
+ */
+const PROBE_TIMEOUT_MS = 5_000
 
 let cache: { servers: RTCIceServer[]; signature: string; at: number } | null = null
 let inFlight: Promise<RTCIceServer[]> | null = null
@@ -221,6 +225,15 @@ function providerSignature(providers: TurnProvider[]): string {
   return providers.map((item) => `${item.id}:${item.urls.join('|')}`).join(';')
 }
 
+/**
+ * Tek bir TURN sağlayıcısını sınar.
+ *
+ * Sağlayıcının birden çok URL'si olabilir (UDP/TCP/TLS). Chrome bunlardan
+ * birine bağlanamadığında `onicecandidateerror` üretir; eski sürüm ilk hatada
+ * testi başarısız sayıp diğer (çalışan) URL'leri denemeden peer'ı kapatıyordu.
+ * Artık hatalar yalnızca tanılama için kaydedilir; en az bir `relay` adayı
+ * üretildiyse sağlayıcı çalışıyor kabul edilir.
+ */
 function probeTurn(server: RTCIceServer, id: string): Promise<boolean> {
   return new Promise((resolve) => {
     if (typeof RTCPeerConnection === 'undefined') {
@@ -228,10 +241,11 @@ function probeTurn(server: RTCIceServer, id: string): Promise<boolean> {
       return
     }
     const started = Date.now()
-    const firstUrl = Array.isArray(server.urls) ? server.urls[0] : server.urls
+    const firstUrl = Array.isArray(server.urls) ? String(server.urls[0] ?? '') : String(server.urls ?? '')
     let peer: RTCPeerConnection | null = null
     let timer: number | null = null
     let done = false
+    let workingUrl = ''
     const finish = (ok: boolean, message?: string) => {
       if (done) return
       done = true
@@ -239,7 +253,7 @@ function probeTurn(server: RTCIceServer, id: string): Promise<boolean> {
       emitIceDiagnostic({
         phase: 'probe',
         provider: id,
-        url: firstUrl,
+        url: workingUrl || firstUrl,
         ok,
         latencyMs: Date.now() - started,
         message,
@@ -256,13 +270,26 @@ function probeTurn(server: RTCIceServer, id: string): Promise<boolean> {
       })
       peer.onicecandidate = (event) => {
         if (!event.candidate) {
-          finish(false, 'gathering-complete')
+          finish(false, workingUrl ? 'relay-seen' : 'no-relay')
           return
         }
-        emitIceDiagnostic({ phase: 'candidate', provider: id, candidateType: event.candidate.type || undefined })
-        if (event.candidate.type === 'relay') finish(true)
+        const candidateUrl = (event as RTCPeerConnectionIceEvent & { url?: string }).url || firstUrl
+        emitIceDiagnostic({ phase: 'candidate', provider: id, candidateType: event.candidate.type || undefined, url: candidateUrl })
+        if (event.candidate.type === 'relay') {
+          workingUrl = candidateUrl
+          finish(true, 'relay')
+        }
       }
-      peer.onicecandidateerror = (event) => finish(false, event.errorText || 'candidate-error')
+      // Tek URL'nin UDP/TCP hatası tüm sağlayıcıyı geçersiz kılmaz.
+      peer.onicecandidateerror = (event) => {
+        emitIceDiagnostic({
+          phase: 'candidate',
+          provider: id,
+          url: event.url || firstUrl,
+          ok: false,
+          message: event.errorText || `candidate-error-${event.errorCode}`,
+        })
+      }
       peer.createDataChannel('kaytom-probe')
       void peer.createOffer()
         .then((offer) => peer?.setLocalDescription(offer))

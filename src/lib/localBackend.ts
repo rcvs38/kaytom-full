@@ -724,6 +724,50 @@ async function storeMedia(path: string, blob: Blob): Promise<string> {
   return url
 }
 
+/** Yerel medya deposundan bir dosyayı (IndexedDB, kalıcı yedek ve blob URL) siler. */
+export async function deleteLocalMedia(path: string): Promise<void> {
+  if (!path) return
+  const cached = objectUrls[path]
+  if (cached) {
+    try {
+      URL.revokeObjectURL(cached)
+    } catch {
+      /* yoksay */
+    }
+    delete objectUrls[path]
+  }
+  try {
+    const database = await openMediaDb()
+    await new Promise<void>((resolve) => {
+      const transaction = database.transaction(MEDIA_STORE, 'readwrite')
+      transaction.objectStore(MEDIA_STORE).delete(path)
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => resolve()
+    })
+  } catch {
+    /* IndexedDB yoksa yalnızca yedekten silinir */
+  }
+  try {
+    const fallback = mediaFallback()
+    if (path in fallback) {
+      delete fallback[path]
+      writeJson(MEDIA_FALLBACK_KEY, fallback)
+    }
+  } catch {
+    /* yoksay */
+  }
+}
+
+/**
+ * Karşı cihazdan parça parça gelen dosyayı yerel medya deposuna yazar.
+ * Mesaj kaydında dosya yolunun (`path`) tutulması yeterlidir; `readMedia`
+ * görüntüleme anında kalıcı blob URL'sini üretir.
+ */
+export async function storeIncomingMedia(path: string, blob: Blob): Promise<string> {
+  await storeMedia(path, blob)
+  return path
+}
+
 async function readMedia(path: string): Promise<string> {
   if (objectUrls[path]) return objectUrls[path]
   try {

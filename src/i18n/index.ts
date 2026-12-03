@@ -4,6 +4,13 @@ import tr from './locales/tr.json'
 import de from './locales/de.json'
 import en from './locales/en.json'
 import type { Lang } from '../lib/types'
+import { buildKxResources, fillMissing } from './kxStrings'
+
+/** Yeni özelliklerin çevirilerini ana kaynağa ekler (mevcut anahtarlar korunur). */
+function withKx(base: Record<string, any>, lang: Lang): Record<string, any> {
+  const extra = buildKxResources(lang)
+  return fillMissing({ ...base, kx: extra.kx, callErrors: { ...(base.callErrors ?? {}), ...extra.callErrors } }, lang)
+}
 
 export const LANGUAGES: { code: Lang; label: string; native: string; flag: string }[] = [
   { code: 'tr', label: 'Turkish', native: 'Türkçe', flag: '🇹🇷' },
@@ -34,9 +41,9 @@ const stored = getStoredLanguage()
 
 i18n.use(initReactI18next).init({
   resources: {
-    tr: { translation: tr },
-    de: { translation: de },
-    en: { translation: en },
+    tr: { translation: withKx(tr, 'tr') },
+    de: { translation: withKx(de, 'de') },
+    en: { translation: withKx(en, 'en') },
   },
   lng: stored ?? 'tr',
   fallbackLng: 'en',

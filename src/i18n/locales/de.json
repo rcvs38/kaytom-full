@@ -155,7 +155,8 @@
     "lastMessageVideo": "Video",
     "lastMessageFile": "Datei",
     "pinned": "Angeheftet",
-    "onlineNow": "{{count}} online"
+    "onlineNow": "{{count}} online",
+    "calls": "Anrufe"
   },
   "chat": {
     "typeMessage": "Nachricht schreiben...",
@@ -705,5 +706,40 @@
     "lockNow": "Jetzt sperren",
     "decrypting": "Entschlüsseln",
     "decryptFailed": "Entschlüsselung fehlgeschlagen (Schlüssel fehlt)"
+  },
+  "chatMenu": {
+    "title": "Chat-Optionen",
+    "deleteChat": "Chat löschen",
+    "deleteChatDesc": "Der Kontakt bleibt, der gesamte Nachrichtenverlauf wird gelöscht.",
+    "deleteContact": "Kontakt löschen",
+    "deleteContactDesc": "Entfernt den Kontakt aus der Liste, Nachrichten bleiben erhalten.",
+    "deleteBoth": "Chat und Kontakt löschen",
+    "deleteBothDesc": "Löscht den Nachrichtenverlauf und den Kontakt vollständig.",
+    "confirmChat": "Sollen alle Nachrichten in diesem Chat gelöscht werden?",
+    "confirmContact": "Soll der Kontakt aus der Liste entfernt werden?",
+    "confirmBoth": "Sollen dieser Chat und der Kontakt vollständig gelöscht werden?",
+    "doneChat": "Chatverlauf gelöscht.",
+    "doneContact": "Kontakt entfernt.",
+    "doneBoth": "Chat und Kontakt gelöscht.",
+    "failed": "Löschen fehlgeschlagen."
+  },
+  "calls": {
+    "title": "Anrufe",
+    "subtitle": "Alle eingehenden, ausgehenden und verpassten Anrufe.",
+    "incoming": "Eingehend",
+    "outgoing": "Ausgehend",
+    "missed": "Verpasst",
+    "declined": "Abgelehnt",
+    "cancelled": "Abgebrochen",
+    "audio": "Sprachanruf",
+    "video": "Videoanruf",
+    "emptyTitle": "Noch keine Anrufe",
+    "emptyDesc": "Sprach- oder Videoanrufe werden hier gespeichert.",
+    "delete": "Eintrag löschen",
+    "clear": "Alle löschen",
+    "confirmClear": "Sollen alle Anrufeinträge gelöscht werden?",
+    "deleted": "Anrufeintrag gelöscht.",
+    "cleared": "Anrufeinträge gelöscht.",
+    "unknown": "Unbekannter Kontakt"
   }
 }

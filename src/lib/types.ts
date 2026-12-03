@@ -1,6 +1,16 @@
 export type Lang = 'tr' | 'de' | 'en'
 export type ThemeMode = 'light' | 'dark' | 'system'
-export type MessageKind = 'text' | 'image' | 'video' | 'file' | 'audio' | 'location' | 'system'
+export type MessageKind =
+  | 'text'
+  | 'image'
+  | 'video'
+  | 'file'
+  | 'audio'
+  | 'location'
+  | 'system'
+  | 'contact'
+  | 'poll'
+  | 'event'
 export type ReceiptStatus = 'sent' | 'delivered' | 'read'
 export type MemberRole = 'admin' | 'member'
 export type CallKind = 'audio' | 'video'
@@ -55,6 +65,7 @@ export interface CallParticipant {
   avatarUrl: string
   muted: boolean
   videoEnabled: boolean
+  screenSharing?: boolean
   connection: 'calling' | 'connecting' | 'connected' | 'declined'
 }
 
@@ -109,6 +120,59 @@ export interface Contact {
   createdAt: string
 }
 
+export interface PollOption {
+  id: string
+  text: string
+}
+
+export interface PollData {
+  question: string
+  options: PollOption[]
+  multi: boolean
+  /** Oy veren numara (yalnızca rakamlar) -> seçilen seçenek kimlikleri. */
+  votes: Record<string, string[]>
+  /** Oy veren numara -> görünen ad. */
+  voters: Record<string, string>
+}
+
+export interface SharedContact {
+  name: string
+  phone: string
+  email?: string
+}
+
+export type EventAnswer = 'going' | 'maybe' | 'no'
+
+export interface EventData {
+  title: string
+  description: string
+  /** Başlangıç zamanı (ISO). */
+  start: string
+  place: string
+  /** Katılımcı numarası (yalnızca rakamlar) -> yanıt. */
+  rsvp: Record<string, EventAnswer>
+  names: Record<string, string>
+}
+
+/** Mesaja eklenen zengin içerik ve davranış bilgileri. */
+export interface MessageMeta {
+  viewOnce?: boolean
+  /** Bir kez görüntülenen medya açıldıktan sonra true olur. */
+  viewOnceOpened?: boolean
+  /** Yuvarlak video mesajı (video notu). */
+  round?: boolean
+  /** Depolama temizliğiyle medya cihazdan silindi. */
+  mediaRemoved?: boolean
+  editedAt?: string
+  /** Süreli mesaj: bu andan sonra her iki tarafta da silinir. */
+  expiresAt?: string
+  poll?: PollData
+  contact?: SharedContact
+  event?: EventData
+  /** Sistem mesajı: sohbetin süreli mesaj ayarı (ms, 0 = kapalı). */
+  disappearing?: number
+}
+
 export interface Message {
   id: string
   conversationId: string
@@ -123,6 +187,7 @@ export interface Message {
   deletedFor?: string[]
   replyTo?: string
   receipts: Record<string, ReceiptStatus>
+  meta?: MessageMeta
 }
 
 export interface TypingEntry {
@@ -138,5 +203,6 @@ export interface MessageDraft {
   duration?: number
   location?: LocationData
   replyTo?: string
+  meta?: MessageMeta
 }
 

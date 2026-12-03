@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CheckCheck, Copy, Download, FileText, Pause, Play, Reply, Square, Trash2, Volume2 } from 'lucide-react'
-import { messageStatus, useApp } from '../lib/AppContext'
+import { CheckCheck, Copy, Download, FileText, Pause, Pencil, Play, Reply, Square, Timer, Trash2, Volume2 } from 'lucide-react'
+import { EDIT_WINDOW_MS, messageStatus, useApp } from '../lib/AppContext'
+import { shouldAutoDownload, useNetworkMode } from '../lib/kx/storage'
+import { ContactMessage, EventMessage, PollMessage, VideoNoteMessage, ViewOnceMessage } from './kx/chat/RichMessages'
 import { useChatPrefs } from '../lib/chatPrefs'
 import { envelopePreview, isValidEnvelopeString } from '../lib/crypto'
 import { isOnlyCustomEmoji, stripCustomEmojiTokens } from '../lib/customEmojis'
@@ -21,9 +23,10 @@ interface Props {
   conversation: Conversation
   onReply: (message: Message) => void
   onMedia: (message: Message) => void
+  onEdit: (message: Message, plainBody: string) => void
 }
 
-export function MessageBubble({ message, conversation, onReply, onMedia }: Props) {
+export function MessageBubble({ message, conversation, onReply, onMedia, onEdit }: Props) {
   const { t, i18n } = useTranslation()
   const { me, users, messages, deleteMessage } = useApp()
   const prefs = useChatPrefs()
@@ -38,6 +41,10 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
   const [plainBody, setPlainBody] = useState(message.body)
   const [decrypting, setDecrypting] = useState(false)
   const [decryptFailed, setDecryptFailed] = useState(false)
+  const pressTimer = useRef<number | null>(null)
+  const pressStart = useRef({ x: 0, y: 0 })
+  const [forceLoad, setForceLoad] = useState(false)
+  const networkMode = useNetworkMode()
   const mediaUrl = useMediaUrl(message.attachment?.url)
   const audioRef = useRef<HTMLAudioElement>(null)
   const speechTimer = useRef<number | null>(null)
@@ -48,6 +55,20 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
   const repliedPreview = replied ? stripCustomEmojiTokens(envelopePreview(replied.body)).trim() : ''
   const status = messageStatus(message, conversation, me?.id ?? '')
   const isDeleted = message.deleted || message.deletedFor?.includes(me?.id ?? '')
+  const viewOnce = Boolean(message.meta?.viewOnce)
+  const isRound = message.kind === 'video' && Boolean(message.meta?.round)
+  const isMediaKind = message.kind === 'image' || message.kind === 'video' || message.kind === 'audio' || message.kind === 'file'
+  // Otomatik indirme kapalıysa (ağ türüne göre) medya dokununca yüklenir.
+  const gated = !mine && !viewOnce && Boolean(message.attachment) && !forceLoad && !shouldAutoDownload(message.kind, networkMode)
+  const showMedia = !viewOnce && !isRound && !gated
+  const mediaRemoved = isMediaKind && !message.attachment && !viewOnce && !isDeleted
+  const canEdit =
+    mine &&
+    !isDeleted &&
+    ['text', 'image', 'video', 'audio', 'file'].includes(message.kind) &&
+    !viewOnce &&
+    Date.now() - Date.parse(message.createdAt) <= EDIT_WINDOW_MS
+  const expiresAt = message.meta?.expiresAt
 
   // E2EE zarfını düz metne çöz; çeviri, sesli okuma ve kopyalama hep çözülmüş metni kullanır.
   useEffect(() => {
@@ -119,9 +140,16 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
   }, [])
 
   if (message.kind === 'system') {
+    const timer = message.meta?.disappearing
+    const text =
+      typeof timer === 'number'
+        ? t(timer > 0 ? 'kx.disappear.systemOn' : 'kx.disappear.systemOff', {
+            duration: t(`kx.disappear.d${Math.round(timer / 3_600_000)}`, { defaultValue: '' }),
+          })
+        : message.body
     return (
       <div className="my-4 flex justify-center px-6">
-        <span className="rounded-full bg-hoverbg px-4 py-1.5 text-center text-[11px] text-muted">{message.body}</span>
+        <span className="rounded-full bg-hoverbg px-4 py-1.5 text-center text-[11px] text-muted">{text}</span>
       </div>
     )
   }
@@ -171,12 +199,41 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
           <span className="mb-1 block px-1 text-[11px] font-semibold text-brand">{sender?.displayName ?? t('common.unknownUser')}</span>
         )}
         <div
+          data-testid="message-bubble"
           className={cn(
             'relative rounded-2xl px-3.5 py-2.5 text-sm shadow-sm',
             mine
               ? 'rounded-br-md bg-brand text-white'
               : 'rounded-bl-md border border-line bg-bubble text-ink',
           )}
+          onContextMenu={(event) => {
+            if ((event.target as HTMLElement).closest('a,input,textarea')) return
+            event.preventDefault()
+            if (!isDeleted) setMenuOpen(true)
+          }}
+          onPointerDown={(event) => {
+            if (event.pointerType === 'mouse' || isDeleted) return
+            pressStart.current = { x: event.clientX, y: event.clientY }
+            if (pressTimer.current !== null) window.clearTimeout(pressTimer.current)
+            pressTimer.current = window.setTimeout(() => {
+              pressTimer.current = null
+              setMenuOpen(true)
+            }, 550)
+          }}
+          onPointerMove={(event) => {
+            if (pressTimer.current !== null && Math.hypot(event.clientX - pressStart.current.x, event.clientY - pressStart.current.y) > 10) {
+              window.clearTimeout(pressTimer.current)
+              pressTimer.current = null
+            }
+          }}
+          onPointerUp={() => {
+            if (pressTimer.current !== null) window.clearTimeout(pressTimer.current)
+            pressTimer.current = null
+          }}
+          onPointerCancel={() => {
+            if (pressTimer.current !== null) window.clearTimeout(pressTimer.current)
+            pressTimer.current = null
+          }}
         >
           {replied && (
             <button
@@ -206,12 +263,40 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
             <p className="message-text italic opacity-70">{t('chat.messageDeleted')}</p>
           ) : (
             <>
-              {message.attachment && message.kind === 'image' && (
+              {viewOnce && <ViewOnceMessage message={message} mine={mine} />}
+              {isRound && message.attachment && !gated && <VideoNoteMessage message={message} />}
+              {message.kind === 'poll' && <PollMessage message={message} mine={mine} />}
+              {message.kind === 'event' && <EventMessage message={message} mine={mine} />}
+              {message.kind === 'contact' && <ContactMessage message={message} mine={mine} />}
+              {gated && message.attachment && (
+                <button
+                  type="button"
+                  data-testid="media-gate"
+                  onClick={() => setForceLoad(true)}
+                  className="mb-2 flex w-full min-w-[200px] items-center gap-3 rounded-xl border border-line bg-surface px-3 py-3 text-left text-ink"
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand/10 text-brand">
+                    <Download className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold">{message.attachment.name}</span>
+                    <span className="block text-[11px] text-muted">
+                      {t('kx.storage.tapToDownload')} · {formatBytes(message.attachment.size)}
+                    </span>
+                  </span>
+                </button>
+              )}
+              {mediaRemoved && (
+                <p className="mb-2 rounded-xl bg-black/10 px-3 py-2 text-xs italic opacity-80" data-testid="media-removed">
+                  {t('kx.storage.mediaRemoved')}
+                </p>
+              )}
+              {showMedia && message.attachment && message.kind === 'image' && (
                 <button type="button" onClick={() => onMedia(message)} className="mb-2 block overflow-hidden rounded-xl">
                   <img src={mediaUrl} alt={message.attachment.name} className="max-h-64 w-full max-w-[280px] object-cover" />
                 </button>
               )}
-              {message.attachment && message.kind === 'video' && (
+              {showMedia && message.attachment && message.kind === 'video' && (
                 <button type="button" onClick={() => onMedia(message)} className="relative mb-2 block overflow-hidden rounded-xl">
                   <video src={mediaUrl} className="max-h-60 w-full max-w-[280px]" preload="metadata" />
                   <span className="absolute inset-0 flex items-center justify-center">
@@ -221,7 +306,7 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
                   </span>
                 </button>
               )}
-              {message.attachment && message.kind === 'audio' && (
+              {showMedia && message.attachment && message.kind === 'audio' && (
                 <div className="mb-2 min-w-[230px] rounded-xl px-1 py-1">
                   <audio
                     ref={audioRef}
@@ -267,7 +352,7 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
                   </div>
                 </div>
               )}
-              {message.attachment && message.kind === 'file' && (
+              {showMedia && message.attachment && message.kind === 'file' && (
                 <button
                   type="button"
                   onClick={() => downloadUrl(mediaUrl, message.attachment!.name)}
@@ -314,6 +399,8 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
           )}
 
           <div className={cn('mt-1 flex items-center justify-end gap-1 text-[10px]', mine ? 'text-white/75' : 'text-muted')}>
+            {expiresAt && !isDeleted && <Timer className="h-3 w-3" aria-label={t('kx.disappear.title')} />}
+            {message.meta?.editedAt && !isDeleted && <span data-testid="edited-label" className="italic">{t('chat.edited')}</span>}
             <span>{formatTime(message.createdAt, i18n.language)}</span>
             {!isDeleted && plainBody && !decryptFailed && (
               <button
@@ -356,22 +443,39 @@ export function MessageBubble({ message, conversation, onReply, onMedia }: Props
               <button type="button" className="btn-ghost w-full justify-start" onClick={() => { onReply(message); setMenuOpen(false) }}>
                 <Reply className="h-4 w-4" /> {t('chat.reply')}
               </button>
-              {plainBody && !decryptFailed && (
+              {plainBody && !decryptFailed && !viewOnce && (
                 <button type="button" className="btn-ghost w-full justify-start" onClick={copyText}>
                   <Copy className="h-4 w-4" /> {t('chat.copy')}
                 </button>
               )}
+              {canEdit && (
+                <button
+                  type="button"
+                  data-testid="msg-edit"
+                  className="btn-ghost w-full justify-start"
+                  onClick={() => {
+                    onEdit(message, decryptFailed ? '' : plainBody)
+                    setMenuOpen(false)
+                  }}
+                >
+                  <Pencil className="h-4 w-4" /> {t('common.edit')}
+                </button>
+              )}
+              <button type="button" data-testid="msg-delete-me" className="btn-ghost w-full justify-start" onClick={() => { void deleteMessage(message.id, false); setMenuOpen(false) }}>
+                <Trash2 className="h-4 w-4" /> {t('chat.deleteForMe')}
+              </button>
               {mine && (
-                <>
-                  <button type="button" className="btn-ghost w-full justify-start" onClick={() => { void deleteMessage(message.id, false); setMenuOpen(false) }}>
-                    <Trash2 className="h-4 w-4" /> {t('chat.deleteForMe')}
-                  </button>
-                  {conversation.isGroup && (
-                    <button type="button" className="btn-ghost w-full justify-start text-rose-500" onClick={() => { void deleteMessage(message.id, true); setMenuOpen(false) }}>
-                      <Trash2 className="h-4 w-4" /> {t('chat.deleteForEveryone')}
-                    </button>
-                  )}
-                </>
+                <button
+                  type="button"
+                  data-testid="msg-delete-all"
+                  className="btn-ghost w-full justify-start text-rose-500"
+                  onClick={() => {
+                    if (window.confirm(t('kx.delete.everyoneConfirm'))) void deleteMessage(message.id, true)
+                    setMenuOpen(false)
+                  }}
+                >
+                  <Trash2 className="h-4 w-4" /> {t('chat.deleteForEveryone')}
+                </button>
               )}
             </div>
           </>

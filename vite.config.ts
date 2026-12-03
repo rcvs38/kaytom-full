@@ -7,6 +7,11 @@ export default defineConfig({
   server: {
     host: true,
     port: 5173,
+    watch: {
+      // electron-builder ve Gradle, derleme sırasında bu klasörlere kilitli
+      // geçici dosyalar yazıyor; izlenirse Vite `EBUSY` ile çöküyor.
+      ignored: ['**/release/**', '**/android/**', '**/dist/**'],
+    },
   },
   build: {
     target: 'es2020',

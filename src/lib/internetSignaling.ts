@@ -430,7 +430,7 @@ async function handlePublish(frame: Uint8Array, link: BrokerLink): Promise<void>
   // Kanal, numaranın hash'inden türetildiği için receiver_id farklı olsa bile
   // (örneğin tek tıkla açılan yerel hesap) bize gelen sinyal teslim edilir.
   if (row.sender_id === identity.id) return
-  if (row.kind === 'chat_message') {
+  if (row.kind === 'chat_message' || row.kind === 'chat_file_chunk' || String(row.kind ?? '').startsWith('kx_')) {
     messageHandler?.(row)
     return
   }

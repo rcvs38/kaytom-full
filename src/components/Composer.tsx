@@ -1,34 +1,54 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Camera, FileText, MapPin, Mic, Paperclip, Radio, Send, Smile, Video, X } from 'lucide-react'
+import { CircleDot, FileText, MapPin, Mic, Pencil, Plus, Send, Smile, X } from 'lucide-react'
 import { useApp } from '../lib/AppContext'
 import { audioDiagnostics, RecordingError, VoiceRecorder, type RecordingResult } from '../lib/audio'
 import { useChatPrefs } from '../lib/chatPrefs'
 import { CUSTOM_EMOJI_PACKS } from '../lib/customEmojis'
+import { useKxPrefs } from '../lib/kx/prefs'
 import { detectLanguage, languageVoice } from '../lib/languages'
 import { LocationError } from '../lib/location'
 import { acceptAttribute, isFileTypeAllowed } from '../lib/settings'
 import { ensureDictationPermission, ensureMicrophonePermission, startDictation, stopDictation } from '../lib/speech'
 import { translateText } from '../lib/translate'
-import type { Message, MessageDraft } from '../lib/types'
+import type { EventData, Message, MessageDraft, PollData, SharedContact } from '../lib/types'
 import { cn, fileKind, formatClock, formatDuration } from '../lib/utils'
+import { ContactPickerDialog, EventDialog, PollDialog } from './kx/chat/Dialogs'
+import { PlusMenu, type PlusAction } from './kx/chat/PlusMenu'
+import { VideoNoteRecorder, type VideoNoteResult } from './kx/chat/VideoNoteRecorder'
 import { PdfEditor } from './PdfEditor'
 import { useToast } from './Toast'
 
 const EMOJIS = ['😀', '😂', '😍', '🥰', '😎', '🤔', '👍', '👎', '🙏', '🎉', '❤️', '🔥', '✅', '👋', '😊', '😢', '🚀', '💡', '☕', '🌍']
+
+export interface EditingState {
+  message: Message
+  /** Düzenlenecek metnin çözülmüş (düz) hali. */
+  body: string
+}
 
 interface Props {
   conversationId: string
   replyTo: Message | null
   onCancelReply: () => void
   canSend: boolean
+  editing: EditingState | null
+  onCancelEdit: () => void
 }
 
-export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Props) {
+export function Composer({ conversationId, replyTo, onCancelReply, canSend, editing, onCancelEdit }: Props) {
   const { t, i18n } = useTranslation()
-  const { sendMessage, sendLocation, setTyping, users, me, settings } = useApp()
+  const { sendMessage, sendLocation, setTyping, users, me, settings, editMessage } = useApp()
   const prefs = useChatPrefs()
+  const kxPrefs = useKxPrefs()
   const { show } = useToast()
+  const [viewOnce, setViewOnce] = useState(false)
+  const [pollOpen, setPollOpen] = useState(false)
+  const [eventOpen, setEventOpen] = useState(false)
+  const [contactOpen, setContactOpen] = useState(false)
+  const [videoNoteOpen, setVideoNoteOpen] = useState(false)
+  const galleryRef = useRef<HTMLInputElement>(null)
+  const documentRef = useRef<HTMLInputElement>(null)
   const [text, setText] = useState('')
   const [draft, setDraft] = useState<MessageDraft | null>(null)
   const [attachedFile, setAttachedFile] = useState<File | null>(null)
@@ -79,7 +99,21 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
     setPdfFiles([])
     setDictating(false)
     setDictationText('')
+    setViewOnce(false)
+    setPollOpen(false)
+    setEventOpen(false)
+    setContactOpen(false)
+    setVideoNoteOpen(false)
   }, [conversationId])
+
+  // Düzenleme moduna girince mesajın metni giriş alanına alınır.
+  useEffect(() => {
+    if (!editing) return
+    setText(editing.body)
+    setDraft(null)
+    setAttachedFile(null)
+    window.requestAnimationFrame(() => textRef.current?.focus())
+  }, [editing])
 
   useEffect(() => {
     return () => {
@@ -113,7 +147,7 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
     setTyping(conversationId, true)
   }
 
-  const sendVoice = async (result: RecordingResult | null, body = '') => {
+  const sendVoice = async (result: RecordingResult | null, body = '', once = false) => {
     setSending(true)
     try {
       const draftMessage: MessageDraft = result
@@ -127,6 +161,7 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
               mime: result.blob.type || 'audio/mp4',
               url: URL.createObjectURL(result.blob),
             },
+            ...(once ? { meta: { viewOnce: true } } : {}),
           }
         : { body, kind: 'text' }
       await sendMessage(conversationId, draftMessage)
@@ -178,7 +213,8 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
     timerRef.current = null
     try {
       const result = await recorderRef.current.stop()
-      if (send) await sendVoice(result)
+      if (send) await sendVoice(result, '', viewOnce)
+      setViewOnce(false)
     } catch (error) {
       const code = error instanceof RecordingError ? error.code : ''
       if (code !== 'cancelled') {
@@ -343,16 +379,40 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
 
   const submit = async () => {
     const body = text.trim()
+    if (editing) {
+      if (!body && !editing.message.attachment) return show(t('chat.emptyMessage'), 'error')
+      setSending(true)
+      try {
+        await editMessage(editing.message.id, body)
+        setText('')
+        onCancelEdit()
+        show(t('kx.edit.saved'), 'success')
+      } catch (error) {
+        const code = error instanceof Error ? error.message : ''
+        show(code === 'edit_expired' ? t('kx.edit.expired') : t('errors.generic'), 'error')
+        if (code === 'edit_expired') {
+          setText('')
+          onCancelEdit()
+        }
+      } finally {
+        setSending(false)
+      }
+      return
+    }
     if (!body && !draft) return show(t('chat.emptyMessage'), 'error')
     setSending(true)
     try {
       const message: MessageDraft = draft ?? { body, kind: 'text' }
       message.body = body
       message.replyTo = replyTo?.id
+      if (viewOnce && (message.kind === 'image' || message.kind === 'video' || message.kind === 'audio')) {
+        message.meta = { ...(message.meta ?? {}), viewOnce: true }
+      }
       await sendMessage(conversationId, message)
       setText('')
       setDraft(null)
       setAttachedFile(null)
+      setViewOnce(false)
       onCancelReply()
       setTyping(conversationId, false)
     } catch {
@@ -360,6 +420,67 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
     } finally {
       setSending(false)
     }
+  }
+
+  const sendRich = async (draftMessage: MessageDraft) => {
+    setSending(true)
+    try {
+      await sendMessage(conversationId, { ...draftMessage, replyTo: replyTo?.id })
+      onCancelReply()
+      setTyping(conversationId, false)
+    } catch {
+      show(t('errors.generic'), 'error')
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const sendPoll = (poll: PollData) => {
+    setPollOpen(false)
+    void sendRich({ body: '', kind: 'poll', meta: { poll } })
+  }
+
+  const sendEvent = (event: EventData) => {
+    setEventOpen(false)
+    void sendRich({ body: '', kind: 'event', meta: { event } })
+  }
+
+  const sendContact = (contact: SharedContact) => {
+    setContactOpen(false)
+    void sendRich({ body: '', kind: 'contact', meta: { contact } })
+  }
+
+  const sendVideoNote = async (result: VideoNoteResult) => {
+    const mime = result.blob.type || (result.extension === 'mp4' ? 'video/mp4' : 'video/webm')
+    await sendMessage(conversationId, {
+      body: '',
+      kind: 'video',
+      duration: result.duration,
+      attachment: {
+        name: `videonote-${Date.now()}.${result.extension}`,
+        size: result.blob.size,
+        mime,
+        url: URL.createObjectURL(result.blob),
+      },
+      meta: { round: true, ...(result.viewOnce ? { viewOnce: true } : {}) },
+      replyTo: replyTo?.id,
+    })
+    onCancelReply()
+    setTyping(conversationId, false)
+  }
+
+  const handlePlus = (action: PlusAction) => {
+    setAttachOpen(false)
+    if (action === 'gallery') galleryRef.current?.click()
+    else if (action === 'camera') cameraImageRef.current?.click()
+    else if (action === 'cameraVideo') cameraVideoRef.current?.click()
+    else if (action === 'document') documentRef.current?.click()
+    else if (action === 'pdf') pdfSourceRef.current?.click()
+    else if (action === 'location') void shareLocation(false)
+    else if (action === 'liveLocation') void shareLocation(true)
+    else if (action === 'contact') setContactOpen(true)
+    else if (action === 'poll') setPollOpen(true)
+    else if (action === 'event') setEventOpen(true)
   }
 
   if (dictating) {
@@ -398,6 +519,19 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
         <button type="button" disabled={sending} onClick={() => void finishRecording(false)} className="flex h-10 items-center justify-center rounded-xl bg-rose-500/10 px-3 text-xs font-semibold text-rose-500 disabled:opacity-50">
           {t('translate.cancelRecording')}
         </button>
+        <button
+          type="button"
+          onClick={() => setViewOnce((value) => !value)}
+          data-testid="voice-viewonce"
+          aria-pressed={viewOnce}
+          title={t('kx.viewOnce.label')}
+          className={cn(
+            'flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-dashed text-xs font-bold',
+            viewOnce ? 'border-brand bg-brand text-white' : 'border-line text-muted',
+          )}
+        >
+          1
+        </button>
         <div className="flex flex-1 items-center justify-center gap-3">
           <span className="flex h-6 items-center gap-[3px] text-brand">
             {[0, 1, 2, 3, 4, 5, 6].map((bar) => (
@@ -430,6 +564,27 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
         </div>
       )}
 
+      {editing && (
+        <div className="mb-2 flex items-center gap-2 rounded-xl border-l-2 border-amber-500 bg-amber-500/10 px-3 py-2" data-testid="edit-banner">
+          <Pencil className="h-4 w-4 shrink-0 text-amber-600" />
+          <div className="min-w-0 flex-1">
+            <span className="block text-[11px] font-semibold text-amber-600">{t('kx.edit.editing')}</span>
+            <span className="block truncate text-xs text-muted">{editing.body || t('chat.voiceNote')}</span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => {
+              setText('')
+              onCancelEdit()
+            }}
+            aria-label={t('common.cancel')}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {draft && (
         <div className="mb-2 flex items-center gap-3 rounded-xl border border-line bg-panel p-2">
           {draft.kind === 'image' && <img src={draft.attachment?.url} alt="" className="h-12 w-12 rounded-lg object-cover" />}
@@ -455,7 +610,22 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
                   : t(`chat.${draft.kind}`)}
             </span>
           </div>
-          {attachedFile && (
+          {(draft.kind === 'image' || draft.kind === 'video' || draft.kind === 'audio') && (
+            <button
+              type="button"
+              data-testid="draft-viewonce"
+              onClick={() => setViewOnce((value) => !value)}
+              aria-pressed={viewOnce}
+              title={t('kx.viewOnce.label')}
+              className={cn(
+                'flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-dashed text-xs font-bold',
+                viewOnce ? 'border-brand bg-brand text-white' : 'border-line text-muted',
+              )}
+            >
+              1
+            </button>
+          )}
+          {attachedFile && !viewOnce && (
             <button
               type="button"
               className="icon-btn text-brand"
@@ -594,16 +764,7 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
       {!canSend ? (
         <div className="rounded-xl bg-hoverbg px-4 py-3 text-center text-xs text-muted">{t('chat.cannotSend')}</div>
       ) : (
-        <div className="flex items-end gap-1.5">
-          <button
-            type="button"
-            className="icon-btn shrink-0 text-brand"
-            onClick={() => cameraImageRef.current?.click()}
-            title={t('chat.camera')}
-            aria-label={t('chat.camera')}
-          >
-            <Camera className="h-5 w-5" />
-          </button>
+        <div className="flex items-end gap-1">
           <div className="relative shrink-0">
             <input ref={fileRef} type="file" className="hidden" onChange={(event) => attachFile(event)} accept={acceptAttribute(settings)} />
             <input ref={pdfSourceRef} type="file" className="hidden" multiple accept="image/*,.pdf" onChange={pickPdfFiles} />
@@ -623,89 +784,38 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
               capture="environment"
               onChange={(event) => void attachFile(event)}
             />
+            <input ref={galleryRef} type="file" className="hidden" accept="image/*,video/*" data-testid="gallery-input" onChange={(event) => attachFile(event)} />
+            <input
+              ref={documentRef}
+              type="file"
+              className="hidden"
+              data-testid="document-input"
+              accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.rtf,.csv,.zip,.rar,.7z,.odt,.ods,application/pdf"
+              onChange={(event) => attachFile(event)}
+            />
             <button
               type="button"
-              className={cn('icon-btn shrink-0', attachOpen && 'text-brand')}
+              data-testid="plus-button"
+              className={cn('icon-btn shrink-0 transition-transform', attachOpen && 'rotate-45 text-brand')}
               onClick={() => {
                 setAttachOpen((open) => !open)
                 setEmojiOpen(false)
               }}
               aria-label={t('chat.attachmentMenu')}
             >
-              <Paperclip className="h-5 w-5" />
+              <Plus className="h-5 w-5" />
             </button>
-            {attachOpen && (
-              <>
-                <button type="button" className="fixed inset-0 z-10 cursor-default" onClick={() => setAttachOpen(false)} aria-label={t('common.close')} />
-                <div className="absolute bottom-12 left-0 z-20 w-60 rounded-2xl border border-line bg-surface p-2 shadow-card animate-slide-up">
-                  <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wide text-muted">{t('chat.attachmentMenu')}</p>
-                  <button
-                    type="button"
-                    className="btn-ghost w-full justify-start"
-                    onClick={() => {
-                      setAttachOpen(false)
-                      fileRef.current?.click()
-                    }}
-                  >
-                    <Paperclip className="h-4 w-4" />
-                    {t('chat.attachFile')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost w-full justify-start"
-                    onClick={() => {
-                      setAttachOpen(false)
-                      cameraImageRef.current?.click()
-                    }}
-                  >
-                    <Camera className="h-4 w-4" />
-                    {t('chat.cameraPhoto')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost w-full justify-start"
-                    onClick={() => {
-                      setAttachOpen(false)
-                      cameraVideoRef.current?.click()
-                    }}
-                  >
-                    <Video className="h-4 w-4" />
-                    {t('chat.cameraVideo')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost w-full justify-start"
-                    onClick={() => pdfSourceRef.current?.click()}
-                  >
-                    <FileText className="h-4 w-4" />
-                    {t('chat.pdfEdit')}
-                  </button>
-                  <button type="button" disabled={sendingLocation || !settings.allowLocation} className="btn-ghost w-full justify-start disabled:opacity-40" onClick={() => void shareLocation(false)}>
-                    <MapPin className="h-4 w-4" />
-                    {t('location.send')}
-                  </button>
-                  <div className="flex items-center gap-1 px-1">
-                    <button type="button" disabled={sendingLocation || !settings.allowLiveLocation} className="btn-ghost min-w-0 flex-1 justify-start disabled:opacity-40" onClick={() => void shareLocation(true)}>
-                      <Radio className="h-4 w-4 shrink-0" />
-                      <span className="truncate">{t('location.sendLive')}</span>
-                    </button>
-                    <select
-                      className="input w-16 px-1 py-1 text-[11px]"
-                      value={liveMinutes}
-                      onChange={(event) => setLiveMinutes(Number(event.target.value))}
-                      aria-label={t('location.duration')}
-                    >
-                      {[15, 60, 120].map((minutes) => (
-                        <option key={minutes} value={minutes}>
-                          {t('location.minutes', { count: minutes })}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {sendingLocation && <p className="px-2 pt-1 text-[10px] text-muted">{t('common.loading')}</p>}
-                </div>
-              </>
-            )}
+            <PlusMenu
+              open={attachOpen}
+              onClose={() => setAttachOpen(false)}
+              onAction={handlePlus}
+              disabled={{
+                location: sendingLocation || !settings.allowLocation,
+                liveLocation: sendingLocation || !settings.allowLiveLocation,
+              }}
+              liveMinutes={liveMinutes}
+              onLiveMinutes={setLiveMinutes}
+            />
           </div>
           <button
             type="button"
@@ -720,49 +830,71 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend }: Pr
           </button>
           <textarea
             ref={textRef}
-            className="input max-h-28 min-h-[42px] flex-1 resize-none py-2.5 leading-6"
+            className="input composer-input max-h-28 min-h-[42px] min-w-0 flex-1 resize-none py-2.5 leading-6"
             rows={1}
             value={text}
+            data-testid="composer-input"
             onChange={(event) => {
               setText(event.target.value)
               setTyping(conversationId, event.target.value.length > 0)
             }}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
+              if (event.key === 'Enter' && !event.shiftKey && kxPrefs.chats.enterToSend) {
                 event.preventDefault()
                 void submit()
               }
             }}
             placeholder={draft && (draft.kind === 'image' || draft.kind === 'video') ? t('chat.captionHint') : t('chat.typeMessage')}
           />
-          <button
-            type="button"
-            disabled={sending}
-            onClick={() => requestMic('dictate')}
-            className="flex h-10 shrink-0 items-center gap-1 rounded-xl border border-line px-2 text-sm transition hover:bg-hoverbg disabled:opacity-40"
-            title={t('translate.dictate')}
-            aria-label={t('translate.dictate')}
-          >
-            <span aria-hidden>🗣️</span>
-          </button>
-          {text.trim() || draft ? (
-            <button type="button" disabled={sending} onClick={() => void submit()} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand text-white transition hover:bg-brand-hover disabled:opacity-50" aria-label={t('common.send')}>
+          {!editing && (
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => requestMic('dictate')}
+              className="flex h-10 shrink-0 items-center gap-1 rounded-xl border border-line px-2 text-sm transition hover:bg-hoverbg disabled:opacity-40"
+              title={t('translate.dictate')}
+              aria-label={t('translate.dictate')}
+            >
+              <span aria-hidden>🗣️</span>
+            </button>
+          )}
+          {text.trim() || draft || editing ? (
+            <button type="button" disabled={sending} onClick={() => void submit()} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand text-white transition hover:bg-brand-hover disabled:opacity-50" aria-label={t('common.send')} data-testid="send-button">
               <Send className="h-4 w-4" />
             </button>
           ) : (
-            <button
-              type="button"
-              disabled={!settings.allowVoiceNotes || sending}
-              onClick={() => requestMic('record')}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand text-white transition hover:bg-brand-hover disabled:opacity-40"
-              aria-label={t('chat.recordVoice')}
-              title={t('chat.recordingHint')}
-            >
-              <Mic className="h-5 w-5" />
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={!settings.allowVoiceNotes || sending}
+                onClick={() => setVideoNoteOpen(true)}
+                data-testid="video-note-button"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-brand/40 text-brand transition hover:bg-brand/10 disabled:opacity-40"
+                aria-label={t('kx.videoNote.title')}
+                title={t('kx.videoNote.title')}
+              >
+                <CircleDot className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                disabled={!settings.allowVoiceNotes || sending}
+                onClick={() => requestMic('record')}
+                data-testid="mic-button"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand text-white transition hover:bg-brand-hover disabled:opacity-40"
+                aria-label={t('chat.recordVoice')}
+                title={t('chat.recordingHint')}
+              >
+                <Mic className="h-5 w-5" />
+              </button>
+            </>
           )}
         </div>
       )}
+
+      <PollDialog open={pollOpen} onClose={() => setPollOpen(false)} onCreate={sendPoll} />
+      <EventDialog open={eventOpen} onClose={() => setEventOpen(false)} onCreate={sendEvent} />
+      <ContactPickerDialog open={contactOpen} onClose={() => setContactOpen(false)} onPick={sendContact} />
+      <VideoNoteRecorder open={videoNoteOpen} onClose={() => setVideoNoteOpen(false)} onSend={sendVideoNote} />
 
       <PdfEditor
         open={pdfOpen}

@@ -42,11 +42,16 @@ import { recordDiagnostic } from './diagnostics'
 import { getActiveTomkayServerUrl, getTomkayStatus, sendTomkayPayload, tomkayIdFor } from './tomkayRelay'
 import { dialCodeFromPhone, phoneDigits, toE164 } from './phone'
 import { canonicalPeerPhone, resolvePeerPhone } from './peerTargets'
+import { loadCallHistory, persistCallHistory, type CallLogEntry } from './callHistory'
 import { uuid } from './utils'
 import { useApp } from './AppContext'
+import { ensureLocalContactUser } from './localBackend'
+import { isContactPhone } from './kx/env'
+import { getKxPrefs } from './kx/prefs'
+import { isOwnActiveCallLink, noteLinkJoin, type CallLinkInfo } from './kx/callLinks'
 import type { ActiveCall, CallKind, CallParticipant } from './types'
 
-type SignalKind = 'invite' | 'ringing' | 'join' | 'offer' | 'answer' | 'ice' | 'end' | 'decline' | 'peer'
+type SignalKind = 'invite' | 'ringing' | 'join' | 'offer' | 'answer' | 'ice' | 'end' | 'decline' | 'peer' | 'state'
 
 interface SignalPayload {
   callId: string
@@ -61,6 +66,10 @@ interface SignalPayload {
   offererId?: string
   /** Davet edilen tarafın arama kanalını doğrudan numaradan türetebilmesi için. */
   phone?: string
+  /** Arama bağlantısıyla katılan kişinin görünen adı. */
+  callerName?: string
+  /** Ekran paylaşımı durumu (`state` sinyali). */
+  screen?: boolean
 }
 
 interface SignalRow {
@@ -79,6 +88,29 @@ interface PendingInvite {
   row: SignalRow
 }
 
+/**
+ * Bazı WebView/sürücü birleşimlerinde `getUserMedia` ne izin verir ne reddeder;
+ * çağrı sonsuza kadar "Arıyor..." ekranında kalıyordu. Bu üst sınır aşılırsa
+ * arama iptal edilip kullanıcıya net bir hata gösterilir.
+ */
+const MEDIA_START_TIMEOUT_MS = 20_000
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('media_timeout')), ms)
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        window.clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
+
 interface CallContextValue {
   call: ActiveCall | null
   localStream: MediaStream | null
@@ -93,6 +125,16 @@ interface CallContextValue {
   startDirectCall: (userId: string, kind: CallKind, name?: string, phone?: string) => Promise<void>
   /** Aktif grup aramasına yeni katılımcılar davet eder. */
   addCallParticipants: (userIds: string[]) => Promise<void>
+  /** Aramada ekran paylaşımı (masaüstü + destekleyen WebView'lar). */
+  screenSharing: boolean
+  screenStream: MediaStream | null
+  screenShareSupported: boolean
+  startScreenShare: () => Promise<void>
+  stopScreenShare: () => void
+  /** Kendi arama bağlantımın odasını açar; bağlantıyla katılanları bekler. */
+  hostLinkCall: (id: string, kind: CallKind, title: string) => Promise<void>
+  /** Başkasının arama bağlantısıyla odaya katılır. */
+  joinLinkCall: (info: CallLinkInfo) => Promise<void>
   acceptCall: () => Promise<void>
   declineCall: () => void
   endCall: () => void
@@ -100,6 +142,10 @@ interface CallContextValue {
   toggleVideo: () => void
   toggleSpeaker: () => void
   clearError: () => void
+  /** Kalıcı arama geçmişi (gelen/giden/cevapsız). */
+  callHistory: CallLogEntry[]
+  removeCallHistoryEntry: (id: string) => void
+  clearCallHistory: () => void
 }
 
 const CallContext = createContext<CallContextValue | null>(null)
@@ -131,6 +177,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [elapsed, setElapsed] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [ownPhone, setOwnPhoneState] = useState(() => getOwnPhone())
+  const [screenSharing, setScreenSharing] = useState(false)
+  const [screenStream, setScreenStream] = useState<MediaStream | null>(null)
+  const screenStreamRef = useRef<MediaStream | null>(null)
+  /** Ekran paylaşımı için ayrıca eklenen göndericiler (sesli aramada kamera yok). */
+  const screenSendersRef = useRef<Map<string, RTCRtpSender>>(new Map())
+  const renegotiateRef = useRef<(participantId: string) => Promise<void>>(async () => undefined)
 
   const callRef = useRef<ActiveCall | null>(null)
   const meRef = useRef(me)
@@ -172,6 +224,57 @@ export function CallProvider({ children }: { children: ReactNode }) {
     callRef.current = next
     setCallState(next)
   }, [])
+
+  const [callHistory, setCallHistory] = useState<CallLogEntry[]>(() => loadCallHistory())
+
+  const commitCallHistory = useCallback(
+    (updater: (previous: CallLogEntry[]) => CallLogEntry[]) => {
+      const ownerId = meRef.current?.id
+      setCallHistory((previous) => {
+        const updated = updater(previous)
+        persistCallHistory(updated, ownerId)
+        return updated
+      })
+    },
+    [],
+  )
+
+  const upsertCallLog = useCallback(
+    (entry: CallLogEntry) => {
+      commitCallHistory((previous) => {
+        const index = previous.findIndex((item) => item.id === entry.id)
+        if (index === -1) return [entry, ...previous]
+        const next = [...previous]
+        next[index] = { ...next[index], ...entry }
+        return next
+      })
+    },
+    [commitCallHistory],
+  )
+
+  const patchCallLog = useCallback(
+    (id: string, changes: Partial<CallLogEntry>) => {
+      commitCallHistory((previous) => previous.map((item) => (item.id === id ? { ...item, ...changes } : item)))
+    },
+    [commitCallHistory],
+  )
+
+  const removeCallHistoryEntry = useCallback(
+    (id: string) => {
+      commitCallHistory((previous) => previous.filter((item) => item.id !== id))
+    },
+    [commitCallHistory],
+  )
+
+  const clearCallHistory = useCallback(() => {
+    commitCallHistory(() => [])
+  }, [commitCallHistory])
+
+  // Oturum açan hesabın kayıtlarını göster; başka hesapların geçmişi görünmesin.
+  useEffect(() => {
+    if (!me?.id) return
+    setCallHistory(loadCallHistory(me.id))
+  }, [me?.id])
 
   /**
    * Alıcının telefonunu kullanıcı kimliği + rehber + yerel e-posta + ipucundan
@@ -338,10 +441,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (localStreamRef.current) return localStreamRef.current
     await ensureCallPermissions(kind)
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('media_unavailable')
-    const stream = await navigator.mediaDevices.getUserMedia({
+    const acquisition = navigator.mediaDevices.getUserMedia({
       audio: true,
       video: kind === 'video',
     })
+    let stream: MediaStream
+    try {
+      stream = await withTimeout(acquisition, MEDIA_START_TIMEOUT_MS)
+    } catch (error) {
+      // Zaman aşımından sonra gelen akış açık kalmasın; mikrofon/kamera sızmasın.
+      void acquisition.then((late) => late.getTracks().forEach((track) => track.stop())).catch(() => undefined)
+      throw error
+    }
     localStreamRef.current = stream
     setLocalStream(stream)
     setVideoEnabled(kind === 'video')
@@ -359,6 +470,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
     localStreamRef.current?.getTracks().forEach((track) => track.stop())
     localStreamRef.current = null
     setLocalStream(null)
+    screenStreamRef.current?.getTracks().forEach((track) => track.stop())
+    screenStreamRef.current = null
+    screenSendersRef.current.clear()
+    setScreenStream(null)
+    setScreenSharing(false)
     timersRef.current.forEach((timer) => window.clearTimeout(timer))
     timersRef.current = []
     stopRingbackTone()
@@ -422,6 +538,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
       linkedRef.current.add(pairKey(meRef.current?.id ?? 'me', participantId))
       const stream = localStreamRef.current
       if (stream) stream.getTracks().forEach((track) => peer.addTrack(track, stream))
+      // Ekran paylaşımı sürerken sonradan katılan kişiye de ekran gider.
+      const sharedScreen = screenStreamRef.current?.getVideoTracks()[0]
+      if (sharedScreen && screenStreamRef.current) {
+        const videoSender = peer.getSenders().find((sender) => sender.track?.kind === 'video')
+        if (videoSender) void videoSender.replaceTrack(sharedScreen)
+        else screenSendersRef.current.set(participantId, peer.addTrack(sharedScreen, screenStreamRef.current))
+      }
       peer.onicecandidate = (event) => {
         const current = callRef.current
         if (!current) return
@@ -481,6 +604,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
           setRemoteStreams({ ...streams })
         }
         if (!remote.getTracks().some((track) => track.id === event.track.id)) remote.addTrack(event.track)
+        // Ekran paylaşımı başlayıp bitince arayüz görüntü durumunu yeniden değerlendirsin.
+        const refreshStreams = () => setRemoteStreams({ ...remoteStreamsRef.current })
+        event.track.onmute = refreshStreams
+        event.track.onunmute = refreshStreams
+        event.track.onended = refreshStreams
+        refreshStreams()
       }
       peer.onconnectionstatechange = () => {
         if (peer.connectionState !== 'connected') return
@@ -594,6 +723,103 @@ export function CallProvider({ children }: { children: ReactNode }) {
   )
   restartIceRef.current = restartIce
 
+  /** Parça eklenip/çıkarılınca (ekran paylaşımı) yeni bir offer ile yeniden pazarlık yapar. */
+  const renegotiate = useCallback(
+    async (participantId: string) => {
+      const current = callRef.current
+      const peer = peersRef.current.get(participantId)
+      if (!current || !peer || peer.signalingState !== 'stable') return
+      try {
+        const offer = await peer.createOffer()
+        await peer.setLocalDescription(offer)
+        if (peer.localDescription) sendSignal('offer', participantId, { callId: current.id, sdp: peer.localDescription })
+      } catch {
+        /* sonraki değişiklikte yeniden denenir */
+      }
+    },
+    [sendSignal],
+  )
+  renegotiateRef.current = renegotiate
+
+  const screenShareSupported =
+    typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function'
+
+  const announceScreenState = useCallback(
+    (sharing: boolean) => {
+      const current = callRef.current
+      const self = meRef.current
+      if (!current || !self) return
+      setCall({
+        ...current,
+        participants: current.participants.map((item) => (item.id === self.id ? { ...item, screenSharing: sharing } : item)),
+      })
+      current.participants
+        .filter((participant) => participant.id !== self.id)
+        .forEach((participant) => sendSignal('state', participant.id, { callId: current.id, screen: sharing }))
+    },
+    [sendSignal, setCall],
+  )
+
+  const stopScreenShare = useCallback(() => {
+    const stream = screenStreamRef.current
+    if (!stream) return
+    screenStreamRef.current = null
+    stream.getTracks().forEach((track) => {
+      track.onended = null
+      track.stop()
+    })
+    setScreenStream(null)
+    setScreenSharing(false)
+    const camera = localStreamRef.current?.getVideoTracks()[0] ?? null
+    peersRef.current.forEach((peer, participantId) => {
+      const extra = screenSendersRef.current.get(participantId)
+      if (extra) {
+        try {
+          peer.removeTrack(extra)
+        } catch {
+          /* gönderici zaten kapalı */
+        }
+        void renegotiateRef.current(participantId)
+        return
+      }
+      const sender = peer.getSenders().find((item) => item.track?.kind === 'video' || item.track === null)
+      if (sender && camera) void sender.replaceTrack(camera)
+    })
+    screenSendersRef.current.clear()
+    announceScreenState(false)
+  }, [announceScreenState])
+
+  const startScreenShare = useCallback(async () => {
+    const current = callRef.current
+    if (!current || current.status !== 'active' || screenStreamRef.current) return
+    if (!screenShareSupported) return setError('screen_unsupported')
+    let stream: MediaStream
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: false })
+    } catch {
+      return setError('screen_denied')
+    }
+    const track = stream.getVideoTracks()[0]
+    if (!track) {
+      stream.getTracks().forEach((item) => item.stop())
+      return setError('screen_denied')
+    }
+    screenStreamRef.current = stream
+    setScreenStream(stream)
+    setScreenSharing(true)
+    track.onended = () => stopScreenShare()
+    peersRef.current.forEach((peer, participantId) => {
+      const sender = peer.getSenders().find((item) => item.track?.kind === 'video')
+      if (sender) {
+        void sender.replaceTrack(track)
+      } else {
+        screenSendersRef.current.set(participantId, peer.addTrack(track, stream))
+        void renegotiateRef.current(participantId)
+      }
+    })
+    announceScreenState(true)
+  }, [announceScreenState, screenShareSupported, stopScreenShare])
+
   const preparePeerForOffer = useCallback(
     (participantId: string) => {
       const key = pairKey(meRef.current?.id ?? 'me', participantId)
@@ -606,7 +832,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const completeCall = useCallback(
     (status: 'ended' | null = 'ended') => {
       const current = callRef.current
-      if (current) pendingInvitesRef.current.delete(current.id)
+      if (current) {
+        const endedAt = new Date().toISOString()
+        if (current.status === 'active') {
+          const startedAt = current.startedAt ?? endedAt
+          const durationSeconds = Math.max(0, Math.round((Date.now() - Date.parse(startedAt)) / 1000))
+          patchCallLog(current.id, { outcome: 'answered', endedAt, durationSeconds })
+        } else {
+          patchCallLog(current.id, { endedAt })
+        }
+        pendingInvitesRef.current.delete(current.id)
+      }
       closeMedia()
       stopRingbackTone()
       stopIncomingRingtone()
@@ -630,7 +866,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }, 1200)
       timersRef.current.push(timer)
     },
-    [closeMedia, setCall],
+    [closeMedia, patchCallLog, setCall],
   )
 
   /**
@@ -776,6 +1012,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setElapsed(0)
       setVideoEnabled(kind === 'video')
 
+      const logPeerId = conversation.isGroup ? conversation.id : recipients[0]
+      const logPeerUser = usersRef.current.find((item) => item.id === logPeerId)
+      upsertCallLog({
+        id: next.id,
+        ownerId: currentUser.id,
+        peerId: logPeerId,
+        peerName: conversation.isGroup ? conversation.name || 'KAYTOM' : logPeerUser?.displayName || recipients[0],
+        peerPhone: conversation.isGroup ? '' : peerPhone(logPeerId),
+        conversationId,
+        direction: 'outgoing',
+        outcome: 'cancelled',
+        kind,
+        startedAt: new Date().toISOString(),
+        durationSeconds: 0,
+      })
 
       try {
         await ensureLocalMedia(kind)
@@ -795,7 +1046,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       )
       scheduleRingingTimeout(next.id)
     },
-    [completeCall, conversations, ensureIceConfig, ensureLocalMedia, isBlocked, scheduleRingingTimeout, sendSignal, setCall],
+    [completeCall, conversations, ensureIceConfig, ensureLocalMedia, isBlocked, scheduleRingingTimeout, sendSignal, setCall, upsertCallLog],
   )
 
   const startDirectCall = useCallback(
@@ -837,6 +1088,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setCall(next)
       setElapsed(0)
       setVideoEnabled(kind === 'video')
+      upsertCallLog({
+        id: next.id,
+        ownerId: currentUser.id,
+        peerId: userId,
+        peerName: target.name,
+        peerPhone: targetPhone,
+        conversationId: next.conversationId,
+        direction: 'outgoing',
+        outcome: 'cancelled',
+        kind,
+        startedAt: new Date().toISOString(),
+        durationSeconds: 0,
+      })
       try {
         await ensureLocalMedia(kind)
       } catch {
@@ -858,13 +1122,154 @@ export function CallProvider({ children }: { children: ReactNode }) {
       )
       scheduleRingingTimeout(next.id)
     },
-    [completeCall, ensureIceConfig, ensureLocalMedia, isBlocked, scheduleRingingTimeout, sendSignal, setCall],
+    [completeCall, ensureIceConfig, ensureLocalMedia, isBlocked, scheduleRingingTimeout, sendSignal, setCall, upsertCallLog],
+  )
+
+  const hostLinkCall = useCallback(
+    async (id: string, kind: CallKind, title: string) => {
+      const currentUser = meRef.current
+      if (!currentUser || callRef.current) return
+      if (!settingsRef.current.allowCalls) return setError('calls_disabled')
+      if (kind === 'video' && !settingsRef.current.allowVideoCalls) return setError('video_calls_disabled')
+      const startedAt = new Date().toISOString()
+      const self: CallParticipant = {
+        id: currentUser.id,
+        name: currentUser.displayName,
+        avatarUrl: currentUser.avatarUrl,
+        muted: false,
+        videoEnabled: kind === 'video',
+        connection: 'connected',
+      }
+      setError(null)
+      setElapsed(0)
+      setVideoEnabled(kind === 'video')
+      setCall({
+        id,
+        conversationId: `link:${id}`,
+        kind,
+        status: 'active',
+        isGroup: true,
+        initiatorId: currentUser.id,
+        participants: [self],
+        startedAt,
+      })
+      upsertCallLog({
+        id,
+        ownerId: currentUser.id,
+        peerId: `link:${id}`,
+        peerName: title || 'KAYTOM',
+        peerPhone: '',
+        conversationId: `link:${id}`,
+        direction: 'outgoing',
+        outcome: 'cancelled',
+        kind,
+        startedAt,
+        durationSeconds: 0,
+      })
+      try {
+        await ensureLocalMedia(kind)
+      } catch {
+        completeCall(null)
+        return setError('media_denied')
+      }
+      await ensureIceConfig()
+    },
+    [completeCall, ensureIceConfig, ensureLocalMedia, setCall, upsertCallLog],
+  )
+
+  const joinLinkCall = useCallback(
+    async (info: CallLinkInfo) => {
+      const currentUser = meRef.current
+      if (!currentUser || callRef.current) return
+      if (!settingsRef.current.allowCalls) return setError('calls_disabled')
+      if (info.kind === 'video' && !settingsRef.current.allowVideoCalls) return setError('video_calls_disabled')
+      const hostId = ensureLocalContactUser({ name: info.hostName || 'KAYTOM', phone: info.hostPhone })
+      if (hostId === currentUser.id) return setError('call_no_participants')
+      const hostPhone = peerPhone(hostId, info.hostPhone)
+      if (phoneDigits(hostPhone).length >= 7) phoneByPeerRef.current.set(hostId, hostPhone)
+      const startedAt = new Date().toISOString()
+      const self: CallParticipant = {
+        id: currentUser.id,
+        name: currentUser.displayName,
+        avatarUrl: currentUser.avatarUrl,
+        muted: false,
+        videoEnabled: info.kind === 'video',
+        connection: 'connected',
+      }
+      const host: CallParticipant = {
+        id: hostId,
+        name: info.hostName || hostPhone,
+        avatarUrl: '',
+        muted: false,
+        videoEnabled: false,
+        connection: 'connecting',
+      }
+      setError(null)
+      setElapsed(0)
+      setVideoEnabled(info.kind === 'video')
+      setCall({
+        id: info.id,
+        conversationId: `link:${info.id}`,
+        kind: info.kind,
+        status: 'active',
+        isGroup: true,
+        initiatorId: hostId,
+        participants: [self, host],
+        startedAt,
+      })
+      upsertCallLog({
+        id: info.id,
+        ownerId: currentUser.id,
+        peerId: hostId,
+        peerName: info.hostName || info.title || hostPhone,
+        peerPhone: hostPhone,
+        conversationId: `link:${info.id}`,
+        direction: 'outgoing',
+        outcome: 'cancelled',
+        kind: info.kind,
+        startedAt,
+        durationSeconds: 0,
+      })
+      try {
+        await ensureLocalMedia(info.kind)
+      } catch {
+        completeCall(null)
+        return setError('media_denied')
+      }
+      await ensureIceConfig()
+      const sendJoin = () =>
+        sendSignal('join', hostId, { callId: info.id, callerName: currentUser.displayName }, hostPhone)
+      sendJoin()
+      // Ev sahibi henüz odada olmayabilir; bağlantı kurulana kadar katılma isteği tekrarlanır.
+      let attempts = 0
+      const retry = window.setInterval(() => {
+        const active = callRef.current
+        if (!active || active.id !== info.id) {
+          window.clearInterval(retry)
+          return
+        }
+        if (linkedRef.current.has(pairKey(currentUser.id, hostId))) {
+          window.clearInterval(retry)
+          return
+        }
+        attempts += 1
+        if (attempts > 30) {
+          window.clearInterval(retry)
+          completeCall(null)
+          setError('link_host_unavailable')
+          return
+        }
+        sendJoin()
+      }, 2000)
+      timersRef.current.push(retry)
+    },
+    [completeCall, ensureIceConfig, ensureLocalMedia, peerPhone, sendSignal, setCall, upsertCallLog],
   )
 
   const addCallParticipants = useCallback(
     async (userIds: string[]) => {
       const current = callRef.current
-      if (!current || current.status !== 'active' || !current.isGroup) {
+      if (!current || current.status !== 'active') {
         setError('onlyGroup')
         return
       }
@@ -884,7 +1289,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         })
       if (fresh.length === 0) return
       const participants = [...current.participants, ...fresh]
-      setCall({ ...current, participants })
+      setCall({ ...current, isGroup: true, participants })
       setError(null)
 
 
@@ -923,6 +1328,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       ),
     }
     setCall(joined)
+    patchCallLog(current.id, { outcome: 'answered', answeredAt: new Date().toISOString() })
     stopRingbackTone()
     stopIncomingRingtone()
     void setSpeakerphone(speakerEnabled)
@@ -943,13 +1349,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
       sendSignal('join', current.initiatorId, { callId: current.id })
     }, 2000)
     timersRef.current.push(joinRetry)
-  }, [completeCall, ensureIceConfig, ensureLocalMedia, sendSignal, setCall, speakerEnabled])
+  }, [completeCall, ensureIceConfig, ensureLocalMedia, patchCallLog, sendSignal, setCall, speakerEnabled])
 
   const declineCall = useCallback(() => {
     const current = callRef.current
-    if (current) sendSignal('decline', current.initiatorId, { callId: current.id })
+    if (current) {
+      patchCallLog(current.id, { outcome: 'declined', endedAt: new Date().toISOString() })
+      sendSignal('decline', current.initiatorId, { callId: current.id })
+    }
     completeCall(null)
-  }, [completeCall, sendSignal])
+  }, [completeCall, patchCallLog, sendSignal])
 
   const endCall = useCallback(() => {
     const current = callRef.current
@@ -1046,6 +1455,27 @@ export function CallProvider({ children }: { children: ReactNode }) {
           dialCodeFromPhone(ownPhone),
         )
         if (phoneDigits(callerPhone).length >= 7) phoneByPeerRef.current.set(row.sender_id, callerPhone)
+        // "Bilinmeyen arayanları sessize al": rehberde olmayan numaralar çaldırmaz, yalnızca kayıt düşer.
+        if (getKxPrefs().privacy.silenceUnknownCallers && !isContactPhone(callerPhone)) {
+          upsertCallLog({
+            id: payload.callId,
+            ownerId: currentUser.id,
+            peerId: row.sender_id,
+            peerName:
+              payload.participants?.find((item) => item.id === row.sender_id)?.name ||
+              usersRef.current.find((item) => item.id === row.sender_id)?.displayName ||
+              callerPhone ||
+              row.sender_id,
+            peerPhone: callerPhone,
+            conversationId: payload.conversationId ?? '',
+            direction: 'incoming',
+            outcome: 'missed',
+            kind: payload.kind ?? 'audio',
+            startedAt: new Date().toISOString(),
+            durationSeconds: 0,
+          })
+          return
+        }
         // 2. aşama: cihaz sinyali aldı, kullanıcı daha yanıtlamadı bile olsa
         // arayan tarafa CALL_RINGING onayı gönderilir.
         sendSignal('ringing', row.sender_id, { callId: payload.callId })
@@ -1053,6 +1483,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
           payload.participants?.find((item) => item.id === row.sender_id)?.name ||
           usersRef.current.find((item) => item.id === row.sender_id)?.displayName ||
           row.sender_id
+        upsertCallLog({
+          id: payload.callId,
+          ownerId: currentUser.id,
+          peerId: row.sender_id,
+          peerName: callerName,
+          peerPhone: callerPhone,
+          conversationId: payload.conversationId ?? '',
+          direction: 'incoming',
+          outcome: 'missed',
+          kind: payload.kind ?? 'audio',
+          startedAt: new Date().toISOString(),
+          durationSeconds: 0,
+        })
         void showIncomingCallNotification({
           callId: payload.callId,
           caller: callerName,
@@ -1083,6 +1526,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
 
       if (!current || current.id !== payload.callId) {
+        // Arama bağlantımın sahibi henüz odaya girmediyse katılma isteği sessizce beklenir;
+        // katılan kişi isteği tekrar eder.
+        if (!current && row.kind === 'join' && isOwnActiveCallLink(payload.callId)) return
         // Arayan çoktan kapattıysa alıcının askıda kalmaması için karşı tarafa
         // end döner; özellikle ACK kaybında oluşan tek taraflı ringing'i temizler.
         if (row.kind === 'join' || row.kind === 'offer' || row.kind === 'answer') {
@@ -1109,9 +1555,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (row.kind === 'join') {
         if (current.status !== 'active' && current.status !== 'outgoing' && current.status !== 'ringing') return
         const participantId = row.sender_id
-        const participants = current.participants.map((item) =>
+        let participants = current.participants.map((item) =>
           item.id === participantId ? { ...item, connection: 'connected' as const } : item,
         )
+        // Arama bağlantısıyla (veya sonradan) katılan, listede olmayan kişiyi ekle.
+        if (!participants.some((item) => item.id === participantId)) {
+          const known = usersRef.current.find((item) => item.id === participantId)
+          participants = [
+            ...participants,
+            {
+              id: participantId,
+              name: payload.callerName || known?.displayName || participantId,
+              avatarUrl: known?.avatarUrl ?? '',
+              muted: false,
+              videoEnabled: false,
+              connection: 'connected',
+            },
+          ]
+          if (isOwnActiveCallLink(current.id)) noteLinkJoin(current.id)
+        }
         const active: ActiveCall = {
           ...current,
           status: 'active',
@@ -1119,6 +1581,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           participants,
         }
         setCall(active)
+        patchCallLog(current.id, { outcome: 'answered', answeredAt: active.startedAt ?? new Date().toISOString() })
         stopRingbackTone()
         void setSpeakerphone(speakerEnabled)
         try {
@@ -1205,11 +1668,44 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return
       }
 
+      if (row.kind === 'state') {
+        setCall({
+          ...current,
+          participants: current.participants.map((item) =>
+            item.id === row.sender_id ? { ...item, screenSharing: Boolean(payload.screen) } : item,
+          ),
+        })
+        return
+      }
+
       if (row.kind === 'end' || row.kind === 'decline') {
+        // Grup aramasında (veya arama bağlantısında) başlatıcı dışındaki biri ayrılınca
+        // arama diğer katılımcılar için sürer.
+        if (current.isGroup && row.sender_id !== current.initiatorId) {
+          const remaining = current.participants.filter((item) => item.id !== row.sender_id)
+          const hostingLink = current.initiatorId === currentUser.id && isOwnActiveCallLink(current.id)
+          if (hostingLink || remaining.some((item) => item.id !== currentUser.id)) {
+            peersRef.current.get(row.sender_id)?.close()
+            peersRef.current.delete(row.sender_id)
+            linkedRef.current.delete(pairKey(currentUser.id, row.sender_id))
+            const stream = remoteStreamsRef.current[row.sender_id]
+            if (stream) {
+              stream.getTracks().forEach((track) => track.stop())
+              delete remoteStreamsRef.current[row.sender_id]
+              setRemoteStreams({ ...remoteStreamsRef.current })
+            }
+            setCall({ ...current, participants: remaining })
+            return
+          }
+        }
+        patchCallLog(current.id, {
+          ...(row.kind === 'decline' ? { outcome: 'declined' as const } : {}),
+          endedAt: new Date().toISOString(),
+        })
         completeCall(null)
       }
     },
-    [completeCall, createPeer, ensureIceConfig, ensureLocalMedia, flushIce, offerTo, preparePeerForOffer, sendSignal, setCall, speakerEnabled],
+    [completeCall, createPeer, ensureIceConfig, ensureLocalMedia, flushIce, offerTo, patchCallLog, preparePeerForOffer, sendSignal, setCall, speakerEnabled, upsertCallLog],
   )
   handleSignalRef.current = handleSignal
 
@@ -1337,6 +1833,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
       startCall,
       startDirectCall,
       addCallParticipants,
+      screenSharing,
+      screenStream,
+      screenShareSupported,
+      startScreenShare,
+      stopScreenShare,
+      hostLinkCall,
+      joinLinkCall,
       acceptCall,
       declineCall,
       endCall,
@@ -1344,9 +1847,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
       toggleVideo,
       toggleSpeaker,
       clearError: () => setError(null),
+      callHistory,
+      removeCallHistoryEntry,
+      clearCallHistory,
     }),
     [
       call,
+      callHistory,
+      clearCallHistory,
       localStream,
       remoteStreams,
       muted,
@@ -1354,9 +1862,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
       speakerEnabled,
       elapsed,
       error,
+      removeCallHistoryEntry,
       startCall,
       startDirectCall,
       addCallParticipants,
+      screenSharing,
+      screenStream,
+      screenShareSupported,
+      startScreenShare,
+      stopScreenShare,
+      hostLinkCall,
+      joinLinkCall,
       acceptCall,
       declineCall,
       endCall,

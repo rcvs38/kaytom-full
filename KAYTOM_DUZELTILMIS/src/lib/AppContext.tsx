@@ -1,0 +1,2182 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
+import type { RealtimeChannel } from '@supabase/supabase-js'
+import { Capacitor } from '@capacitor/core'
+import i18n, { getStoredLanguage, setLanguage } from '../i18n'
+import { loadSettings, normalizeSettings, saveSettings } from './settings'
+import {
+  AVATARS_BUCKET,
+  backendKind,
+  supabase,
+  uploadPrivateMedia,
+  uploadToStorage,
+} from './supabase'
+import { initials, readFileAsDataUrl, uid, uuid, avatarDataUrl } from './utils'
+
+/** İki kullanıcı arasındaki birebir sohbet her cihazda AYNI kimliği alır; böylece mesajlar bölünmez. */
+function directConversationId(a: string, b: string): string {
+  return `dm_${[a, b].sort().join('__')}`
+}
+import { encryptBody, publishPublicKey } from './e2ee'
+import { getSecurityPrefs } from './security'
+import { ensureLocalContactUser, ensureLocalOwner, isLocalOwner, OWNER_EMAIL } from './localBackend'
+import { startSignaling, stopSignaling, updateSignalingIdentity, type RelayPeer } from './signaling'
+import {
+  defaultTomkayServerUrl,
+  getActiveTomkayIdentity,
+  getStoredTomkayServerUrl,
+  lookupTomkayPeers,
+  sendTomkayPayload,
+  setStoredTomkayServerUrl,
+  startTomkay,
+  stopTomkay,
+  subscribeTomkayStatus,
+  tomkayIdFor,
+  watchTomkayPeers,
+  type TomkayIncoming,
+  type TomkayStatus,
+} from './tomkayRelay'
+import { tomkaySecurityCode } from './tomkayCrypto'
+import { startDiagnosticsRecorder } from './diagnostics'
+import { PUSH_EVENT, startPushNotifications, stopPushNotifications } from './pushNotifications'
+import {
+  contactIdentity,
+  contactMatchesUser,
+  ensureContactsPermission,
+  importDeviceContacts as readDeviceContacts,
+  normalizeEmail,
+  phoneMatches,
+} from './contacts'
+import { getOwnPhone, setOwnPhone } from './ownPhone'
+import { dialCodeFromPhone, phoneDigits, toE164 } from './phone'
+import { getCurrentLocation, watchLocation, type LocationWatchHandle } from './location'
+import { CONTACTS_PERMISSION_EVENT } from './permissions'
+import type {
+  AppUser,
+  Contact,
+  Conversation,
+  LocationData,
+  MemberRole,
+  Message,
+  MessageDraft,
+  ReceiptStatus,
+  AppSettings,
+  ThemeMode,
+  TypingEntry,
+} from './types'
+
+const THEME_KEY = 'kaytom_theme'
+const SOUND_KEY = 'kaytom_sound'
+const NOTIFICATIONS_KEY = 'kaytom_notifications'
+const AUTO_CONTACTS_KEY = 'kaytom_auto_contacts_done'
+const BLOCKED_KEY = 'kaytom_blocked'
+
+type ContactIdentityInput = Pick<Contact, 'name' | 'phone' | 'email'>
+
+/** Aynı kişinin farklı yazımlarını (E.164 / ulusal numara, büyük/küçük e-posta) tek sayar. */
+function sameContactIdentity(a: ContactIdentityInput, b: ContactIdentityInput): boolean {
+  if (contactIdentity(a) === contactIdentity(b)) return true
+  if (a.email && b.email && normalizeEmail(a.email) === normalizeEmail(b.email)) return true
+  if (a.phone && b.phone && phoneMatches(a.phone, b.phone)) return true
+  return false
+}
+
+export type Mode = 'supabase' | 'local'
+export type ConnectionState = 'connecting' | 'connected' | 'disconnected'
+
+interface AppState {
+  initializing: boolean
+  mode: Mode
+  me: AppUser | null
+  users: AppUser[]
+  conversations: Conversation[]
+  messages: Message[]
+  unread: Record<string, number>
+  contacts: Contact[]
+  /** Tüm profiller — yönetici paneli için kullanılır. */
+  directory: AppUser[]
+  typing: TypingEntry[]
+  connection: ConnectionState
+  activeId: string | null
+}
+
+interface AppContextValue extends AppState {
+  theme: ThemeMode
+  soundEnabled: boolean
+  notificationsEnabled: boolean
+  settings: AppSettings
+  isAdmin: boolean
+  updateSettings: (patch: Partial<AppSettings>) => Promise<void>
+  setUserRole: (userId: string, role: 'admin' | 'user') => Promise<void>
+  setUserBanned: (userId: string, banned: boolean) => Promise<void>
+  signIn: (email: string, password: string) => Promise<void>
+  signUp: (name: string, email: string, password: string, phone?: string) => Promise<void>
+  signOut: () => Promise<void>
+  updateProfile: (patch: Partial<Pick<AppUser, 'displayName' | 'about' | 'phone'>>) => Promise<void>
+  /** Cihaz sahibinin kendi numarasını kaydeder ve arama kanalını buna bağlar. */
+  setOwnPhoneNumber: (phone: string) => Promise<void>
+  updateAvatar: (file: File) => Promise<void>
+  sendMessage: (conversationId: string, draft: MessageDraft) => Promise<string | null>
+  sendLocation: (conversationId: string, live: boolean, durationMinutes?: number) => Promise<string | null>
+  updateLocation: (messageId: string, location: LocationData) => Promise<void>
+  stopLiveLocation: (messageId: string) => Promise<void>
+  deleteMessage: (messageId: string, forEveryone: boolean) => Promise<void>
+  markRead: (conversationId: string) => void
+  setTyping: (conversationId: string, isTyping: boolean) => void
+  startDirectChat: (userId: string) => Promise<string | null>
+  createGroup: (name: string, about: string, memberIds: string[], avatar?: File) => Promise<string | null>
+  updateConversation: (id: string, patch: Partial<Pick<Conversation, 'name' | 'avatarUrl'>>) => Promise<void>
+  addMember: (conversationId: string, userId: string) => Promise<void>
+  removeMember: (conversationId: string, userId: string) => Promise<void>
+  toggleAdmin: (conversationId: string, userId: string) => Promise<void>
+  leaveGroup: (conversationId: string) => Promise<void>
+  toggleMute: (conversationId: string) => Promise<void>
+  searchUsers: (query: string) => Promise<AppUser[]>
+  addContact: (input: Pick<Contact, 'name' | 'phone' | 'email'> & { avatarUrl?: string; source?: Contact['source'] }) => Promise<Contact>
+  importDeviceContacts: (defaultDialCode?: string, requestPermission?: boolean) => Promise<number>
+  removeContact: (contactId: string) => Promise<void>
+  /** Engellenen kullanıcı/kişi kimlikleri. */
+  blockedIds: string[]
+  isBlocked: (id: string | undefined) => boolean
+  toggleBlock: (id: string, blocked?: boolean) => Promise<void>
+  startChatWithContact: (contact: Contact) => Promise<string | null>
+  setActiveId: (id: string | null) => void
+  setTheme: (theme: ThemeMode) => void
+  setSoundEnabled: (enabled: boolean) => void
+  setNotificationsEnabled: (enabled: boolean) => void
+  contactsPermissionDenied: boolean
+  retryContactsImport: (requestPermission?: boolean) => Promise<number>
+  checkContactsPermission: () => Promise<boolean>
+  refresh: () => Promise<void>
+  mergeRemoteUsers: (peers: RelayPeer[]) => void
+  /** Tomkay şifreli zarf rölesi. */
+  tomkayStatus: TomkayStatus
+  tomkayServerUrl: string
+  tomkayIdentityId: string
+  setTomkayServer: (url: string) => Promise<void>
+  tomkaySecurityCodeFor: (phone: string) => Promise<string>
+}
+
+const AppContext = createContext<AppContextValue | null>(null)
+
+const initialState: AppState = {
+  initializing: true,
+  mode: backendKind,
+  me: null,
+  users: [],
+  conversations: [],
+  messages: [],
+  unread: {},
+  contacts: [],
+  directory: [],
+  typing: [],
+  connection: 'connecting',
+  activeId: null,
+}
+
+function readStored<T extends string>(key: string, fallback: T, allowed: T[]): T {
+  try {
+    const value = localStorage.getItem(key) as T | null
+    return value && allowed.includes(value) ? value : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function boolStored(key: string, fallback: boolean): boolean {
+  try {
+    const value = localStorage.getItem(key)
+    return value === null ? fallback : value === 'true'
+  } catch {
+    return fallback
+  }
+}
+
+function store(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    /* ignore */
+  }
+}
+
+function mapProfile(row: Record<string, any>): AppUser {
+  return {
+    id: String(row.id),
+    email: String(row.email ?? ''),
+    displayName: String(row.display_name ?? row.full_name ?? row.email ?? 'KAYTOM'),
+    avatarUrl: String(row.avatar_url ?? ''),
+    about: String(row.about ?? ''),
+    phone: String(row.phone ?? ''),
+    isOnline: Boolean(row.is_online),
+    lastSeen: String(row.last_seen ?? new Date().toISOString()),
+    role: row.role === 'admin' ? 'admin' : 'user',
+    banned: Boolean(row.banned),
+    publicKey: typeof row.public_key === 'string' ? row.public_key : undefined,
+  }
+}
+
+function mapContact(row: Record<string, any>): Contact {
+  const source = String(row.source ?? 'manual')
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    phone: String(row.phone ?? ''),
+    email: String(row.email ?? ''),
+    avatarUrl: String(row.avatar_url ?? ''),
+    source: source === 'device' || source === 'app' ? source : 'manual',
+    userId: row.user_ref ? String(row.user_ref) : undefined,
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+  }
+}
+
+function mapConversation(row: Record<string, any>, members: Array<{ userId: string; role: MemberRole }>): Conversation {
+  return {
+    id: String(row.id),
+    isGroup: Boolean(row.is_group),
+    name: String(row.name ?? ''),
+    avatarUrl: String(row.avatar_url ?? ''),
+    createdBy: String(row.created_by ?? ''),
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+    updatedAt: String(row.updated_at ?? new Date().toISOString()),
+    memberIds: members.map((member) => member.userId),
+    admins: members.filter((member) => member.role === 'admin').map((member) => member.userId),
+    mutedBy: Array.isArray(row.muted_by) ? row.muted_by.map(String) : [],
+  }
+}
+
+function mapMessage(row: Record<string, any>, receipts: Record<string, ReceiptStatus> = {}): Message {
+  return {
+    id: String(row.id),
+    conversationId: String(row.conversation_id),
+    senderId: String(row.sender_id),
+    body: String(row.body ?? ''),
+    kind: (row.kind ?? 'text') as Message['kind'],
+    attachment: row.attachment
+      ? {
+          name: String(row.attachment.name ?? 'file'),
+          size: Number(row.attachment.size ?? 0),
+          mime: String(row.attachment.mime ?? 'application/octet-stream'),
+          url: String(row.attachment.url ?? ''),
+        }
+      : undefined,
+    duration: row.duration ? Number(row.duration) : undefined,
+    location: row.location
+      ? {
+          lat: Number(row.location.lat ?? 0),
+          lng: Number(row.location.lng ?? 0),
+          label: String(row.location.label ?? ''),
+          live: Boolean(row.location.live),
+          expiresAt: row.location.expires_at
+            ? String(row.location.expires_at)
+            : row.location.expiresAt
+              ? String(row.location.expiresAt)
+              : undefined,
+          updatedAt: row.location.updated_at
+            ? String(row.location.updated_at)
+            : row.location.updatedAt
+              ? String(row.location.updatedAt)
+              : undefined,
+        }
+      : undefined,
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+    deleted: Boolean(row.deleted),
+    deletedFor: Array.isArray(row.deleted_for) ? row.deleted_for.map(String) : [],
+    replyTo: row.reply_to ? String(row.reply_to) : undefined,
+    receipts,
+  }
+}
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<AppState>(initialState)
+  const [networkGeneration, setNetworkGeneration] = useState(0)
+  const [settings, setSettingsState] = useState<AppSettings>(() => loadSettings())
+  const [theme, setThemeState] = useState<ThemeMode>(() => readStored<ThemeMode>(THEME_KEY, 'system', ['light', 'dark', 'system']))
+  const [soundEnabled, setSoundState] = useState(() => boolStored(SOUND_KEY, loadSettings().messageSoundDefault))
+  const [notificationsEnabled, setNotificationsState] = useState(() => boolStored(NOTIFICATIONS_KEY, false))
+  const [blockedIds, setBlockedIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(BLOCKED_KEY)
+      const parsed = raw ? JSON.parse(raw) : []
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+    } catch {
+      return []
+    }
+  })
+  const [contactsPermissionDenied, setContactsPermissionDenied] = useState(false)
+  const [tomkayStatus, setTomkayStatus] = useState<TomkayStatus>('offline')
+  const [tomkayServerUrl, setTomkayServerUrlState] = useState(() => getStoredTomkayServerUrl() || defaultTomkayServerUrl())
+  const [tomkayIdentityId, setTomkayIdentityId] = useState('')
+
+  const stateRef = useRef(state)
+  stateRef.current = state
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
+  const channelRef = useRef<RealtimeChannel | null>(null)
+  const refreshTimer = useRef<number | null>(null)
+  const typingTimer = useRef<Record<string, number>>({})
+  const liveWatchers = useRef<Record<string, { handle: LocationWatchHandle; timer: number; lastAt: number; lastLat: number; lastLng: number }>>({})
+  const pendingWatchers = useRef<Set<string>>(new Set())
+  const soundRef = useRef(soundEnabled)
+  const notificationsRef = useRef(notificationsEnabled)
+  soundRef.current = soundEnabled
+  notificationsRef.current = notificationsEnabled
+  const blockedRef = useRef(blockedIds)
+  blockedRef.current = blockedIds
+  const tomkayIdToUserRef = useRef(new Map<string, string>())
+
+  const patch = useCallback((partial: Partial<AppState>) => {
+    setState((previous) => ({ ...previous, ...partial }))
+  }, [])
+
+  const applySupabaseData = useCallback(async () => {
+    const client = supabase
+    if (!client) return
+    const { data: sessionData } = await client.auth.getSession()
+    const authUser = sessionData.session?.user
+    if (!authUser) {
+      patch({ me: null, users: [], directory: [], conversations: [], messages: [], unread: {}, contacts: [], connection: 'connected' })
+      return
+    }
+
+    let { data: profileRow } = await client.from('profiles').select('*').eq('id', authUser.id).maybeSingle()
+    if (!profileRow) {
+      const meta = authUser.user_metadata ?? {}
+      const fallbackName = String(meta.display_name ?? 'KAYTOM')
+      const { data: created } = await client
+        .from('profiles')
+        .upsert({
+          id: authUser.id,
+          email: authUser.email ?? '',
+          display_name: fallbackName,
+          avatar_url: '',
+          about: '',
+          phone: String(meta.phone ?? ''),
+          is_online: true,
+          last_seen: new Date().toISOString(),
+          role: isLocalOwner(authUser.id) ? 'admin' : 'user',
+          banned: false,
+        })
+        .select()
+        .maybeSingle()
+      profileRow = created ?? {
+        id: authUser.id,
+        email: authUser.email ?? '',
+        display_name: fallbackName,
+        avatar_url: '',
+        about: '',
+        phone: '',
+        is_online: true,
+        last_seen: new Date().toISOString(),
+        role: isLocalOwner(authUser.id) ? 'admin' : 'user',
+        banned: false,
+      }
+    }
+    const me = mapProfile(profileRow as Record<string, any>)
+    if (me.banned) {
+      await client.auth.signOut()
+      patch({ me: null, users: [], directory: [], conversations: [], messages: [], unread: {}, contacts: [], connection: 'connected' })
+      return
+    }
+    await client.from('profiles').update({ is_online: true, last_seen: new Date().toISOString() }).eq('id', authUser.id)
+
+    const { data: memberRows } = await client
+      .from('conversation_members')
+      .select('conversation_id, user_id, role, conversations(*)')
+      .eq('user_id', authUser.id)
+
+    const rows = (memberRows ?? []) as Array<Record<string, any>>
+    const conversationsRaw = rows.map((row) => row.conversations).filter(Boolean) as Array<Record<string, any>>
+    const conversationIds = conversationsRaw.map((row) => String(row.id))
+
+    const membersByConversation: Record<string, Array<{ userId: string; role: MemberRole }>> = {}
+    const userRows: Record<string, any>[] = []
+    if (conversationIds.length > 0) {
+      const { data: allMembers } = await client
+        .from('conversation_members')
+        .select('conversation_id, user_id, role, profiles(*)')
+        .in('conversation_id', conversationIds)
+      ;(allMembers ?? []).forEach((row: any) => {
+        const conversationId = String(row.conversation_id)
+        membersByConversation[conversationId] ??= []
+        membersByConversation[conversationId].push({
+          userId: String(row.user_id),
+          role: row.role === 'admin' ? 'admin' : 'member',
+        })
+        if (row.profiles) userRows.push(row.profiles)
+      })
+    }
+
+    let messageRows: Array<Record<string, any>> = []
+    if (conversationIds.length > 0) {
+      const { data } = await client
+        .from('messages')
+        .select('*')
+        .in('conversation_id', conversationIds)
+        .order('created_at', { ascending: true })
+      messageRows = (data ?? []) as Array<Record<string, any>>
+    }
+
+    const receiptsByMessage: Record<string, Record<string, ReceiptStatus>> = {}
+    const messageIds = messageRows.map((row) => String(row.id))
+    for (let index = 0; index < messageIds.length; index += 200) {
+      const chunk = messageIds.slice(index, index + 200)
+      const { data: receiptRows } = await client
+        .from('message_receipts')
+        .select('message_id, user_id, status')
+        .in('message_id', chunk)
+      ;(receiptRows ?? []).forEach((receipt: any) => {
+        const messageId = String(receipt.message_id)
+        receiptsByMessage[messageId] ??= {}
+        receiptsByMessage[messageId][String(receipt.user_id)] = receipt.status === 'read' ? 'read' : 'delivered'
+      })
+    }
+
+    // Mark received messages as delivered as soon as they are visible to this device.
+    const pendingDelivered = messageRows
+      .filter((row) => String(row.sender_id) !== authUser.id && !receiptsByMessage[String(row.id)]?.[authUser.id])
+      .map((row) => ({
+        message_id: String(row.id),
+        user_id: authUser.id,
+        status: 'delivered' as const,
+      }))
+    if (pendingDelivered.length > 0) {
+      await client.from('message_receipts').upsert(pendingDelivered, { onConflict: 'message_id,user_id' })
+      pendingDelivered.forEach((receipt) => {
+        receiptsByMessage[receipt.message_id] ??= {}
+        receiptsByMessage[receipt.message_id][receipt.user_id] = 'delivered'
+      })
+    }
+
+    const { data: typingRows } = await client.from('typing').select('conversation_id, user_id, updated_at')
+    const now = Date.now()
+    const typing = (typingRows ?? [])
+      .filter((row: any) => now - new Date(row.updated_at).getTime() < 8000 && String(row.user_id) !== authUser.id)
+      .map((row: any) => ({
+        conversationId: String(row.conversation_id),
+        userId: String(row.user_id),
+        updatedAt: new Date(row.updated_at).getTime(),
+      }))
+
+    const { data: contactRows } = await client
+      .from('contacts')
+      .select('*')
+      .eq('user_id', authUser.id)
+      .order('name', { ascending: true })
+
+    const { data: directoryRows } = await client
+      .from('profiles')
+      .select('*')
+      .order('display_name', { ascending: true })
+      .limit(500)
+
+    const { data: settingsRow } = await client
+      .from('app_settings')
+      .select('settings')
+      .eq('id', true)
+      .maybeSingle()
+    if (settingsRow?.settings) {
+      const next = normalizeSettings(settingsRow.settings as Partial<AppSettings>)
+      setSettingsState(next)
+      saveSettings(next)
+      if (!getStoredLanguage()) setLanguage(next.defaultLanguage)
+    }
+
+    const { data: blockedRows } = await client
+      .from('blocked_users')
+      .select('blocked_id')
+      .eq('user_id', authUser.id)
+    const remoteBlocked = (blockedRows ?? []).map((row: Record<string, any>) => String(row.blocked_id))
+    if (remoteBlocked.length > 0) {
+      const merged = Array.from(new Set([...blockedRef.current, ...remoteBlocked]))
+      blockedRef.current = merged
+      setBlockedIds(merged)
+      try {
+        localStorage.setItem(BLOCKED_KEY, JSON.stringify(merged))
+      } catch {
+        /* storage unavailable */
+      }
+    }
+
+    const directory = (directoryRows ?? []).map((row: Record<string, any>) => mapProfile(row))
+    if (!directory.some((user: AppUser) => user.id === me.id)) directory.unshift(me)
+
+    const users = new Map<string, AppUser>()
+    users.set(authUser.id, me)
+    directory.forEach((user: AppUser) => users.set(user.id, user))
+    userRows.forEach((row) => users.set(String(row.id), mapProfile(row)))
+
+    const conversations = conversationsRaw.map((row) =>
+      mapConversation(row, membersByConversation[String(row.id)] ?? []),
+    )
+
+    const unread: Record<string, number> = {}
+    conversations.forEach((conversation) => {
+      unread[conversation.id] = messageRows.filter((row) => {
+        const messageId = String(row.id)
+        return (
+          String(row.conversation_id) === conversation.id &&
+          String(row.sender_id) !== authUser.id &&
+          receiptsByMessage[messageId]?.[authUser.id] !== 'read'
+        )
+      }).length
+    })
+
+    patch({
+      me,
+      users: Array.from(users.values()),
+      directory,
+      conversations,
+      messages: messageRows.map((row) => mapMessage(row, receiptsByMessage[String(row.id)])),
+      unread,
+      contacts: (contactRows ?? []).map((row: Record<string, any>) => mapContact(row)),
+      typing,
+      connection: 'connected',
+    })
+  }, [patch])
+
+  const refresh = useCallback(async () => {
+    if (supabase) {
+      try {
+        await applySupabaseData()
+      } catch {
+        patch({ connection: 'disconnected' })
+      }
+    }
+  }, [applySupabaseData, patch])
+
+  const scheduleRefresh = useCallback(() => {
+    if (refreshTimer.current) window.clearTimeout(refreshTimer.current)
+    refreshTimer.current = window.setTimeout(() => {
+      void refresh()
+    }, 220)
+  }, [refresh])
+
+  const ownPhone = useCallback(() => getOwnPhone() || stateRef.current.me?.phone || '', [])
+
+  /** Konuşmadaki other üyelerin Tomkay kimliklerini telefon numaralarından türetir. */
+  const resolveTomkayRecipients = useCallback(async (conversationId: string): Promise<string[]> => {
+    const current = stateRef.current
+    if (!current.me) return []
+    const conversation = current.conversations.find((item) => item.id === conversationId)
+    if (!conversation) return []
+    const memberIds = conversation.memberIds.filter((id) => id !== current.me?.id)
+    const phones = memberIds
+      .map((id) => {
+        const user = current.users.find((item) => item.id === id)
+        const contact = current.contacts.find(
+          (item) => item.userId === id || (Boolean(user?.phone) && phoneMatches(item.phone, user?.phone ?? '')),
+        )
+        return user?.phone || contact?.phone || ''
+      })
+      .filter((phone) => phone.length > 0)
+    const ids = await Promise.all(phones.map((phone) => tomkayIdFor(phone).catch(() => '')))
+    return Array.from(new Set(ids.filter((id) => id.length > 0)))
+  }, [])
+
+  /** Şifreli Tomkay zarflarından gelen mesaj/teslim/yazıma/arama paketleri. */
+  const handleTomkayIncoming = useCallback(
+    async (incoming: TomkayIncoming) => {
+      const payload = incoming.payload
+      if (!payload || typeof payload !== 'object' || !supabase) return
+      if (payload.type === 'call') {
+        window.dispatchEvent(new CustomEvent('kaytom:tomkay-signal', { detail: payload.row }))
+        return
+      }
+      if (payload.type === 'receipt' && Array.isArray(payload.receipts)) {
+        await supabase.from('message_receipts').upsert(payload.receipts, { onConflict: 'message_id,user_id' })
+        scheduleRefresh()
+        return
+      }
+      if (payload.type === 'typing' && payload.entry) {
+        const entry = { ...payload.entry } as Record<string, unknown>
+        const me0 = stateRef.current.me
+        // Birebir sohbette karşı tarafın sohbet kimliği bizimkinden farklı olabilir.
+        const known = stateRef.current.conversations.find((item) => item.id === String(entry.conversation_id))
+        if (!known && me0) {
+          const direct = stateRef.current.conversations.find(
+            (item) => !item.isGroup && item.memberIds.includes(String(entry.user_id ?? '')),
+          )
+          if (direct) entry.conversation_id = direct.id
+        }
+        await supabase.from('typing').upsert(entry, { onConflict: 'conversation_id,user_id' })
+        scheduleRefresh()
+        return
+      }
+      if (payload.type !== 'message') return
+
+      const meNow = stateRef.current.me
+      const senderPhone = String(payload.sender?.phone ?? '')
+      if (!meNow || !senderPhone) return
+      if (phoneMatches(senderPhone, ownPhone())) return
+      const senderId = ensureLocalContactUser({
+        name: String(payload.sender?.name ?? 'KAYTOM'),
+        phone: senderPhone,
+      })
+      if (senderId === meNow.id) return
+
+      const remoteConversation = payload.conversation
+      const isGroup = Boolean(remoteConversation?.isGroup)
+      let conversationId = String(remoteConversation?.id ?? payload.message?.conversationId ?? '')
+      if (!isGroup) {
+        // Birebir: var olan sohbet varsa onu kullan, yoksa iki tarafta aynı deterministik kimlik.
+        const existing = stateRef.current.conversations.find(
+          (item) => !item.isGroup && item.memberIds.includes(senderId) && item.memberIds.includes(meNow.id),
+        )
+        conversationId = existing?.id ?? directConversationId(senderId, meNow.id)
+      }
+      if (!conversationId) return
+
+      if (remoteConversation || !isGroup) {
+        await supabase.from('conversations').upsert({
+          id: conversationId,
+          is_group: isGroup,
+          name: isGroup ? String(remoteConversation?.name ?? '') : '',
+          avatar_url: isGroup ? String(remoteConversation?.avatarUrl ?? '') : '',
+          created_by: isGroup ? String(remoteConversation?.createdBy ?? senderId) : senderId,
+          created_at: String(remoteConversation?.createdAt ?? new Date().toISOString()),
+          updated_at: String(remoteConversation?.updatedAt ?? new Date().toISOString()),
+        })
+        // Üye kimlikleri gönderenin cihazındaki kimliklerdir; telefon numarasıyla bu cihazdaki
+        // kimliklere çevrilir. Birebir sohbette üyeler her zaman {gönderen, ben}'dir.
+        const memberRows = new Map<string, string>()
+        if (!isGroup) {
+          memberRows.set(senderId, 'admin')
+          memberRows.set(meNow.id, 'member')
+        } else {
+          memberRows.set(meNow.id, 'member')
+          const members = Array.isArray(remoteConversation?.members) ? remoteConversation.members : []
+          for (const member of members as Array<{ userId: string; role?: string; phone?: string; name?: string }>) {
+            const role = member.role === 'admin' ? 'admin' : 'member'
+            let localId = ''
+            if (member.phone && phoneDigits(String(member.phone)).length >= 7) {
+              localId = phoneMatches(String(member.phone), ownPhone())
+                ? meNow.id
+                : ensureLocalContactUser({ name: String(member.name ?? 'KAYTOM'), phone: String(member.phone) })
+            } else if (String(member.userId) === String(payload.sender?.id ?? '')) {
+              localId = senderId
+            }
+            if (localId) memberRows.set(localId, role === 'admin' || !memberRows.has(localId) ? role : memberRows.get(localId)!)
+          }
+          memberRows.set(senderId, memberRows.get(senderId) ?? 'member')
+        }
+        await supabase.from('conversation_members').upsert(
+          Array.from(memberRows, ([userId, role]) => ({ conversation_id: conversationId, user_id: userId, role })),
+          { onConflict: 'conversation_id,user_id' },
+        )
+      }
+
+      const row = payload.message
+      if (!row?.id) return
+      const alreadyStored = stateRef.current.messages.some((item) => item.id === String(row.id))
+      await supabase.from('messages').upsert(
+        {
+          id: String(row.id),
+          conversation_id: conversationId,
+          sender_id: senderId,
+          body: String(row.body ?? ''),
+          kind: row.kind ?? 'text',
+          attachment: row.attachment ?? null,
+          duration: row.duration ?? null,
+          location: row.location ?? null,
+          reply_to: row.replyTo ?? null,
+          created_at: String(row.createdAt ?? new Date().toISOString()),
+        },
+        { onConflict: 'id' },
+      )
+      // İlk kez alınan mesaj için gönderen "iletildi" tiki görsün (okunmuş durumu ezilmez).
+      if (!alreadyStored) {
+        const receipt = [{ message_id: String(row.id), user_id: meNow.id, status: 'delivered' as const }]
+        void supabase.from('message_receipts').upsert(receipt, { onConflict: 'message_id,user_id' })
+        void tomkayIdFor(senderPhone)
+          .then((id) => sendTomkayPayload([id], { type: 'receipt', receipts: receipt }))
+          .catch(() => undefined)
+      }
+      scheduleRefresh()
+    },
+    [ownPhone, scheduleRefresh],
+  )
+
+  const connectTomkay = useCallback(async () => {
+    const phone = ownPhone()
+    if (!phone || backendKind !== 'local') return false
+    const started = await startTomkay(phone, {
+      onReady: (tomkayIdentity) => setTomkayIdentityId(tomkayIdentity.id),
+      onMessage: (incoming) => void handleTomkayIncoming(incoming),
+      onPresence: (list) => {
+        const mapped = list
+          .map((item) => ({ id: tomkayIdToUserRef.current.get(item.id) ?? '', online: item.online }))
+          .filter((item) => item.id.length > 0)
+        if (mapped.length === 0) return
+        setState((previous) => {
+          let changed = false
+          const update = (users: AppUser[]) =>
+            users.map((user) => {
+              const presence = mapped.find((item) => item.id === user.id)
+              if (!presence || user.isOnline === presence.online) return user
+              changed = true
+              return { ...user, isOnline: presence.online }
+            })
+          const users = update(previous.users)
+          const directory = update(previous.directory)
+          return changed ? { ...previous, users, directory } : previous
+        })
+      },
+    })
+    if (!started) {
+      setTomkayIdentityId('')
+      setTomkayStatus('offline')
+    }
+    return started
+  }, [handleTomkayIncoming, ownPhone])
+
+  const setTomkayServer = useCallback(
+    async (url: string) => {
+      setStoredTomkayServerUrl(url)
+      setTomkayServerUrlState(getStoredTomkayServerUrl() || defaultTomkayServerUrl())
+      if (stateRef.current.me && backendKind === 'local') await connectTomkay()
+    },
+    [connectTomkay],
+  )
+
+  const tomkaySecurityCodeFor = useCallback(async (phone: string) => {
+    const meIdentity = await getActiveTomkayIdentity()
+    if (!meIdentity) throw new Error('tomkay_not_connected')
+    const peerId = await tomkayIdFor(phone)
+    const peer = (await lookupTomkayPeers([peerId]))[0]
+    if (!peer) throw new Error('tomkay_peer_unavailable')
+    return tomkaySecurityCode(meIdentity, peer)
+  }, [])
+
+  useEffect(() => subscribeTomkayStatus(setTomkayStatus), [])
+
+  useEffect(() => startDiagnosticsRecorder(), [])
+
+  useEffect(() => {
+    void startPushNotifications()
+    return () => stopPushNotifications()
+  }, [])
+
+  useEffect(() => {
+    const handler = () => {
+      void connectTomkay()
+    }
+    window.addEventListener(PUSH_EVENT, handler)
+    return () => window.removeEventListener(PUSH_EVENT, handler)
+  }, [connectTomkay])
+
+  useEffect(() => {
+    if (backendKind !== 'local' || !state.me) return
+    void connectTomkay()
+    return () => stopTomkay()
+  }, [backendKind, state.me?.id, connectTomkay])
+
+  useEffect(() => {
+    if (tomkayStatus !== 'online') return
+    const current = stateRef.current
+    const entries = [
+      ...current.contacts.map((contact) => ({ id: contact.userId ?? '', phone: contact.phone })),
+      ...current.users.map((user) => ({ id: user.id, phone: user.phone })),
+    ].filter((entry) => entry.id && entry.phone)
+    void (async () => {
+      const ids = await Promise.all(
+        entries.map(async (entry) => ({ id: await tomkayIdFor(entry.phone).catch(() => ''), userId: entry.id })),
+      )
+      const valid = ids.filter((entry) => entry.id.length > 0)
+      tomkayIdToUserRef.current = new Map(valid.map((entry) => [entry.id, entry.userId]))
+      watchTomkayPeers(valid.map((entry) => entry.id))
+    })()
+  }, [tomkayStatus, state.contacts, state.users])
+
+  useEffect(() => {
+    let mounted = true
+    const bootstrap = async () => {
+      if (!supabase) {
+        patch({ initializing: false, connection: 'disconnected' })
+        return
+      }
+      try {
+        const { data } = await supabase.auth.getSession()
+        if (!data.session && backendKind === 'local') ensureLocalOwner()
+        const { data: resolved } = await supabase.auth.getSession()
+        if (!resolved.session) {
+          patch({ me: null, initializing: false, connection: 'connected' })
+          return
+        }
+        await applySupabaseData()
+      } catch {
+        patch({ connection: 'disconnected' })
+      } finally {
+        if (mounted) patch({ initializing: false })
+      }
+    }
+    void bootstrap()
+
+    const { data: authListener } = supabase
+      ? supabase.auth.onAuthStateChange((event) => {
+          if (event === 'SIGNED_OUT') {
+            patch({ me: null, users: [], directory: [], conversations: [], messages: [], unread: {}, contacts: [] })
+          } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+            scheduleRefresh()
+          }
+        })
+      : { data: { subscription: { unsubscribe: () => undefined } } }
+
+    return () => {
+      mounted = false
+      authListener.subscription.unsubscribe()
+    }
+  }, [applySupabaseData, patch, scheduleRefresh])
+
+  // E2EE: oturum açılır açılmaz cihaz kimliğini oluştur ve ortak anahtarı yayınla.
+  useEffect(() => {
+    if (!state.me) return
+    void publishPublicKey(state.me.id)
+  }, [state.mode, state.me?.id])
+
+  useEffect(() => {
+    const client = supabase
+    if (!client || !state.me) return
+    channelRef.current?.unsubscribe()
+    const channel = client
+      .channel('kaytom-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'message_receipts' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'typing' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversation_members' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'contacts' }, scheduleRefresh)
+      .subscribe((status) => {
+        patch({ connection: status === 'SUBSCRIBED' ? 'connected' : status === 'CHANNEL_ERROR' ? 'disconnected' : 'connecting' })
+      })
+    channelRef.current = channel as unknown as RealtimeChannel
+    return () => {
+      channel.unsubscribe()
+    }
+  }, [networkGeneration, patch, scheduleRefresh, state.me?.id, state.mode])
+
+  // Wi-Fi ↔ mobil veri geçişinde (veya bağlantı geri geldiğinde) realtime
+  // kanalını yeniden kur ve verileri tazele. Android WebView 'online'/'offline'
+  // olaylarını her iki ağ türünde de yayınlar.
+  useEffect(() => {
+    const handleOnline = () => {
+      patch({ connection: 'connecting' })
+      setNetworkGeneration((value) => value + 1)
+      void refresh()
+    }
+    const handleOffline = () => patch({ connection: 'disconnected' })
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('offline', handleOffline)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('offline', handleOffline)
+    }
+  }, [patch, refresh])
+
+  useEffect(() => {
+    const root = document.documentElement
+    const apply = () => {
+      const dark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+      root.classList.toggle('dark', dark)
+    }
+    apply()
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    media.addEventListener('change', apply)
+    return () => media.removeEventListener('change', apply)
+  }, [theme])
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail
+      if (id) patch({ activeId: id })
+    }
+    window.addEventListener('kaytom:open-chat', handler)
+    return () => window.removeEventListener('kaytom:open-chat', handler)
+  }, [patch])
+
+  useEffect(() => {
+    const markOffline = () => {
+      if (supabase && stateRef.current.me) {
+        void supabase
+          .from('profiles')
+          .update({ is_online: false, last_seen: new Date().toISOString() })
+          .eq('id', stateRef.current.me.id)
+      }
+    }
+    window.addEventListener('beforeunload', markOffline)
+    return () => window.removeEventListener('beforeunload', markOffline)
+  }, [])
+
+  const signIn = useCallback(
+    async (email: string, password: string) => {
+      if (!supabase) throw new Error('Supabase is not configured')
+      const { error } = await supabase.auth.signInWithPassword({ email, password })
+      if (error) throw error
+      await applySupabaseData()
+    },
+    [applySupabaseData, patch],
+  )
+
+  const signUp = useCallback(
+    async (name: string, email: string, password: string, phone?: string) => {
+      if (!supabase) throw new Error('Supabase is not configured')
+      if (!settingsRef.current.registrationEnabled) throw new Error('registration_disabled')
+      if (password.length < settingsRef.current.minPasswordLength) throw new Error('password_short')
+      const normalizedPhone = phone ? toE164(phone, dialCodeFromPhone(phone)) : undefined
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: { data: { display_name: name, ...(normalizedPhone ? { phone: normalizedPhone } : {}) } },
+      })
+      if (error) throw error
+      if (!data.session) throw new Error('Confirm your email before signing in')
+      await applySupabaseData()
+    },
+    [applySupabaseData, patch],
+  )
+
+  const signOut = useCallback(async () => {
+    if (supabase) await supabase.auth.signOut()
+    patch({ me: null, users: [], directory: [], conversations: [], messages: [], unread: {}, contacts: [], activeId: null, typing: [] })
+  }, [patch])
+
+  const updateProfile = useCallback(
+    async (profilePatch: Partial<Pick<AppUser, 'displayName' | 'about' | 'phone'>>) => {
+      const me = stateRef.current.me
+      if (!me) return
+      const phone =
+        profilePatch.phone === undefined
+          ? me.phone
+          : toE164(profilePatch.phone, dialCodeFromPhone(me.phone) || dialCodeFromPhone(getOwnPhone()))
+      const updated: AppUser = { ...me, ...profilePatch, phone }
+      if (!supabase) return
+      const { error } = await supabase
+        .from('profiles')
+        .update({
+          display_name: updated.displayName,
+          about: updated.about,
+          phone: updated.phone,
+        })
+        .eq('id', me.id)
+      if (error) throw error
+      patch({ me: updated })
+      await supabase.auth.updateUser({ data: { display_name: updated.displayName, phone: updated.phone } })
+    },
+    [patch],
+  )
+
+  const setOwnPhoneNumber = useCallback(
+    async (value: string) => {
+      const full = toE164(value, dialCodeFromPhone(getOwnPhone()) || dialCodeFromPhone(value))
+      if (phoneDigits(full).length < 7) throw new Error('invalid_phone')
+      setOwnPhone(full)
+      const me = stateRef.current.me
+      if (!supabase) return
+
+      // Yerel modda ilk açılışta sessiz giriş yapılan sabit sahip kimliği
+      // iki telefonda aynı olduğu için birbirini arayamıyordu. Kendi numarası
+      // girildiğinde cihaz, numaradan türetilen gerçek kimliğe geçer.
+      const digits = phoneDigits(full)
+      if (backendKind === 'local' && me?.email === OWNER_EMAIL && digits.length >= 7) {
+        const previousId = me.id
+        const email = `${digits}@phone.kaytom.local`
+        const password = `kt${digits}`
+        const signUpResult = await supabase.auth.signUp({
+          email,
+          password,
+          options: { data: { display_name: me.displayName, phone: full } },
+        })
+        const signUpMessage = String(signUpResult.error?.message ?? '')
+        if (signUpResult.error && !/already|zaten/i.test(signUpMessage)) throw signUpResult.error
+        const { error: signInError } = await supabase.auth.signInWithPassword({ email, password })
+        if (signInError) throw signInError
+        await applySupabaseData()
+        const updated = stateRef.current.me
+        if (!updated) return
+        const { error } = await supabase.from('profiles').update({ phone: full }).eq('id', updated.id)
+        if (error) throw error
+        // Kimlik değişince kişiler/conversations eski sahip kimliğine bağlı
+        // kalmasın; aksi halde yeni oturum rehberi boş görür ve arayamaz.
+        if (updated.id !== previousId) {
+          const ownership = [
+            { table: 'contacts', column: 'user_id' },
+            { table: 'conversation_members', column: 'user_id' },
+            { table: 'messages', column: 'sender_id' },
+            { table: 'message_receipts', column: 'user_id' },
+            { table: 'typing', column: 'user_id' },
+            { table: 'blocked_users', column: 'user_id' },
+          ] as const
+          for (const item of ownership) {
+            const result = await supabase
+              .from(item.table)
+              .update({ [item.column]: updated.id })
+              .eq(item.column, previousId)
+            if (result.error) throw result.error
+          }
+          await Promise.all([
+            supabase.from('blocked_users').update({ blocked_id: updated.id }).eq('blocked_id', previousId),
+            supabase.from('call_signals').update({ sender_id: updated.id }).eq('sender_id', previousId),
+            supabase.from('call_signals').update({ receiver_id: updated.id }).eq('receiver_id', previousId),
+          ])
+          await applySupabaseData()
+        }
+        const refreshed = stateRef.current.me ?? updated
+        patch({ me: { ...refreshed, phone: full } })
+        return
+      }
+
+      const { data: sessionData } = await supabase.auth.getSession()
+      const userId = me?.id ?? sessionData.session?.user?.id
+      if (!userId) return
+      const { error } = await supabase.from('profiles').update({ phone: full }).eq('id', userId)
+      if (error) throw error
+      await supabase.auth.updateUser({ data: { phone: full } })
+      if (!me) return
+      const patchUser = (list: AppUser[]) => list.map((user) => (user.id === me.id ? { ...user, phone: full } : user))
+      patch({
+        me: { ...me, phone: full },
+        users: patchUser(stateRef.current.users),
+        directory: patchUser(stateRef.current.directory),
+      })
+    },
+    [applySupabaseData, backendKind, patch],
+  )
+
+  const updateAvatar = useCallback(
+    async (file: File) => {
+      const me = stateRef.current.me
+      if (!me) return
+      let avatarUrl: string
+      if (!supabase) {
+        avatarUrl = await readFileAsDataUrl(file)
+      } else {
+        avatarUrl = await uploadToStorage(AVATARS_BUCKET, `${me.id}/avatar-${Date.now()}`, file, file.type)
+      }
+      const updated = { ...me, avatarUrl }
+      if (supabase) {
+        const { error } = await supabase.from('profiles').update({ avatar_url: avatarUrl }).eq('id', me.id)
+        if (error) throw error
+      }
+      patch({ me: updated })
+    },
+    [patch],
+  )
+
+  const sendMessage = useCallback(
+    async (conversationId: string, draft: MessageDraft) => {
+      const me = stateRef.current.me
+      if (!me) return null
+      const target = stateRef.current.conversations.find((item) => item.id === conversationId)
+      if (target && !target.isGroup) {
+        const otherId = target.memberIds.find((id) => id !== me.id)
+        if (otherId && blockedRef.current.includes(otherId)) throw new Error('blocked')
+      }
+      if (draft.body.length > settingsRef.current.maxMessageLength) throw new Error('message_too_long')
+
+      // Uçtan uca şifreleme etkinse uygulanır; anahtarı olmayan alıcılar için düz metin yedeği korunur.
+      let storedBody = draft.body
+      if (getSecurityPrefs().e2ee && draft.body) {
+        const recipients = (target?.memberIds ?? [])
+          .filter((id) => id !== me.id)
+          .map((id) => stateRef.current.users.find((user) => user.id === id))
+          .filter((user): user is AppUser => Boolean(user))
+        try {
+          storedBody = await encryptBody(draft.body, me, recipients)
+        } catch {
+          /* migration / ortak anahtar yoksa düz metin yedeği */
+        }
+      }
+
+      const now = new Date().toISOString()
+      let message: Message = {
+        id: uid('msg'),
+        conversationId,
+        senderId: me.id,
+        body: storedBody,
+        kind: draft.kind,
+        attachment: draft.attachment,
+        duration: draft.duration,
+        location: draft.location,
+        createdAt: now,
+        deleted: false,
+        replyTo: draft.replyTo,
+        receipts: {},
+      }
+
+
+      const client = supabase
+      if (!client) return null
+      let attachment = draft.attachment
+      if (draft.attachment?.url.startsWith('blob:') || (draft.attachment && !draft.attachment.url.startsWith('http'))) {
+        const response = await fetch(draft.attachment.url)
+        const blob = await response.blob()
+        const extension = draft.attachment.name.split('.').pop() ?? 'bin'
+        const safeExtension = extension.replace(/[^a-zA-Z0-9]/g, '').slice(0, 10) || 'bin'
+        const path = `${conversationId}/${me.id}/${Date.now()}-${uid('f')}.${safeExtension}`
+        const url = await uploadPrivateMedia(path, blob, draft.attachment.mime)
+        attachment = { ...draft.attachment, url }
+      }
+      const { data, error } = await client
+        .from('messages')
+        .insert({
+          id: message.id,
+          conversation_id: conversationId,
+          sender_id: me.id,
+          body: storedBody,
+          kind: draft.kind,
+          attachment: attachment ?? null,
+          duration: draft.duration ?? null,
+          location: draft.location ?? null,
+          reply_to: draft.replyTo ?? null,
+          created_at: now,
+        })
+        .select()
+        .maybeSingle()
+      if (error) throw error
+      if (data) message = mapMessage(data as Record<string, any>, { [me.id]: 'sent' })
+      patch({
+        messages: [...stateRef.current.messages.filter((item) => item.id !== message.id), message],
+      })
+
+      // Tomkay rölesi varsa aynı mesaj şifreli zarf olarak diğer cihazlara da gönderilir.
+      void (async () => {
+        const recipients = await resolveTomkayRecipients(conversationId)
+        if (recipients.length === 0) return
+        await sendTomkayPayload(recipients, {
+          type: 'message',
+          sender: { id: me.id, name: me.displayName, phone: ownPhone() || me.phone },
+          conversation: target
+            ? {
+                id: target.id,
+                isGroup: target.isGroup,
+                name: target.name,
+                avatarUrl: target.avatarUrl,
+                createdBy: target.createdBy,
+                createdAt: target.createdAt,
+                updatedAt: target.updatedAt,
+                members: target.memberIds.map((id) => {
+                  const known = stateRef.current.users.find((user) => user.id === id)
+                  return {
+                    userId: id,
+                    role: target.admins.includes(id) ? 'admin' : 'member',
+                    name: id === me.id ? me.displayName : known?.displayName ?? '',
+                    phone: id === me.id ? ownPhone() || me.phone : known?.phone ?? '',
+                  }
+                }),
+              }
+            : null,
+          message: {
+            id: message.id,
+            conversationId,
+            body: draft.body,
+            kind: message.kind,
+            attachment,
+            duration: message.duration,
+            location: message.location,
+            replyTo: message.replyTo,
+            createdAt: message.createdAt,
+          },
+        }, { kind: 'message', conversationId, fromName: me.displayName })
+      })()
+
+      scheduleRefresh()
+      return message.id
+    },
+    [ownPhone, patch, resolveTomkayRecipients, scheduleRefresh],
+  )
+
+  const updateLocation = useCallback(
+    async (messageId: string, location: LocationData) => {
+      const current = stateRef.current
+      const target = current.messages.find((message) => message.id === messageId)
+      if (!target || target.senderId !== current.me?.id || !target.location?.live) return
+
+      const now = Date.now()
+      const watcher = liveWatchers.current[messageId]
+      if (watcher && now - watcher.lastAt < 5000) return
+      if (watcher && watcher.lastAt > 0) {
+        const latitudeDistance = (location.lat - watcher.lastLat) * 111_000
+        const longitudeDistance = (location.lng - watcher.lastLng) * 111_000 * Math.cos((location.lat * Math.PI) / 180)
+        if (Math.hypot(latitudeDistance, longitudeDistance) < 8 && now - watcher.lastAt < 20_000) return
+      }
+      if (watcher) {
+        watcher.lastAt = now
+        watcher.lastLat = location.lat
+        watcher.lastLng = location.lng
+      }
+
+      const updatedLocation: LocationData = {
+        ...location,
+        live: target.location.live,
+        expiresAt: target.location.expiresAt,
+        updatedAt: new Date().toISOString(),
+      }
+      const updated = { ...target, location: updatedLocation }
+      patch({ messages: current.messages.map((message) => (message.id === messageId ? updated : message)) })
+
+      if (current.me) {
+        await supabase
+          .from('messages')
+          .update({ location: updatedLocation })
+          .eq('id', messageId)
+          .eq('sender_id', current.me.id)
+      }
+    },
+    [patch],
+  )
+
+  const stopLiveLocation = useCallback(
+    async (messageId: string) => {
+      const watcher = liveWatchers.current[messageId]
+      if (watcher) {
+        watcher.handle.stop()
+        window.clearInterval(watcher.timer)
+        delete liveWatchers.current[messageId]
+      }
+
+      const current = stateRef.current
+      const target = current.messages.find((message) => message.id === messageId)
+      if (!target || target.senderId !== current.me?.id || !target.location?.live) return
+      const now = new Date().toISOString()
+      const updatedLocation: LocationData = { ...target.location, live: false, expiresAt: now, updatedAt: now }
+      const updated = { ...target, location: updatedLocation }
+      patch({ messages: current.messages.map((message) => (message.id === messageId ? updated : message)) })
+
+      if (current.me) {
+        await supabase
+          .from('messages')
+          .update({ location: updatedLocation })
+          .eq('id', messageId)
+          .eq('sender_id', current.me.id)
+      }
+    },
+    [patch],
+  )
+
+  const sendLocation = useCallback(
+    async (conversationId: string, live: boolean, durationMinutes = 60) => {
+      const label = i18n.t(live ? 'location.liveLabel' : 'location.currentLabel')
+      const location = await getCurrentLocation(label, {
+        live,
+        durationMinutes,
+          })
+      return sendMessage(conversationId, { body: '', kind: 'location', location })
+    },
+    [sendMessage],
+  )
+
+  useEffect(() => {
+    const meId = state.me?.id
+    if (!meId) return
+    const now = Date.now()
+    const active = new Set<string>()
+
+    state.messages.forEach((message) => {
+      if (message.senderId !== meId || message.kind !== 'location' || !message.location?.live) return
+      const expiresAt = message.location.expiresAt ? Date.parse(message.location.expiresAt) : Number.POSITIVE_INFINITY
+      if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+        if (liveWatchers.current[message.id]) void stopLiveLocation(message.id)
+        return
+      }
+
+      active.add(message.id)
+      if (liveWatchers.current[message.id] || pendingWatchers.current.has(message.id)) return
+      pendingWatchers.current.add(message.id)
+
+      void watchLocation(
+        (position) => {
+          void updateLocation(message.id, position)
+        },
+        { label: message.location.label },
+      )
+        .then((handle) => {
+          pendingWatchers.current.delete(message.id)
+          const stillActive = stateRef.current.messages.some((item) => {
+            if (item.id !== message.id || item.senderId !== meId || item.kind !== 'location' || !item.location?.live) return false
+            const expiry = item.location.expiresAt ? Date.parse(item.location.expiresAt) : Number.POSITIVE_INFINITY
+            return Number.isFinite(expiry) && expiry > Date.now()
+          })
+          if (!stillActive) {
+            handle.stop()
+            return
+          }
+          const timer = window.setInterval(() => {
+            const current = stateRef.current.messages.find((item) => item.id === message.id)
+            const expiry = current?.location?.expiresAt ? Date.parse(current.location.expiresAt) : Number.POSITIVE_INFINITY
+            if (!current?.location?.live || !Number.isFinite(expiry) || expiry <= Date.now()) void stopLiveLocation(message.id)
+          }, 10_000)
+          liveWatchers.current[message.id] = { handle, timer, lastAt: 0, lastLat: 0, lastLng: 0 }
+        })
+        .catch(() => {
+          pendingWatchers.current.delete(message.id)
+        })
+    })
+
+    Object.keys(liveWatchers.current).forEach((messageId) => {
+      if (active.has(messageId)) return
+      const watcher = liveWatchers.current[messageId]
+      watcher.handle.stop()
+      window.clearInterval(watcher.timer)
+      delete liveWatchers.current[messageId]
+    })
+  }, [state.me?.id, state.messages, state.mode, stopLiveLocation, updateLocation])
+
+  useEffect(
+    () => () => {
+      Object.values(liveWatchers.current).forEach((watcher) => {
+        watcher.handle.stop()
+        window.clearInterval(watcher.timer)
+      })
+      liveWatchers.current = {}
+    },
+    [],
+  )
+
+  const deleteMessage = useCallback(
+    async (messageId: string, forEveryone: boolean) => {
+      const me = stateRef.current.me
+      if (!me) return
+      if (!settingsRef.current.allowMessageDelete) throw new Error('delete_disabled')
+      if (!supabase) return
+      if (forEveryone) {
+        await supabase.from('messages').update({ deleted: true, body: '' }).eq('id', messageId).eq('sender_id', me.id)
+      } else {
+        const target = stateRef.current.messages.find((message) => message.id === messageId)
+        const next = Array.from(new Set([...(target?.deletedFor ?? []), me.id]))
+        await supabase.from('messages').update({ deleted_for: next }).eq('id', messageId)
+      }
+      scheduleRefresh()
+    },
+    [patch, scheduleRefresh],
+  )
+
+  const markRead = useCallback(
+    (conversationId: string) => {
+      const current = stateRef.current
+      const me = current.me
+      if (!me) return
+      patch({ unread: { ...current.unread, [conversationId]: 0 } })
+      const client = supabase
+      if (!client) return
+      const pending = stateRef.current.messages
+        .filter(
+          (message) =>
+            message.conversationId === conversationId &&
+            message.senderId !== me.id &&
+            message.receipts[me.id] !== 'read',
+        )
+        .map((message) => ({
+          message_id: message.id,
+          user_id: me.id,
+          status: 'read' as const,
+        }))
+      if (pending.length === 0) return
+      void client.from('message_receipts').upsert(pending, { onConflict: 'message_id,user_id' }).then(scheduleRefresh)
+      void (async () => {
+        const senderIds = Array.from(
+          new Set(
+            current.messages
+              .filter((message) => pending.some((receipt) => receipt.message_id === message.id))
+              .map((message) => message.senderId),
+          ),
+        )
+        if (senderIds.length === 0) return
+        const recipients = (
+          await Promise.all(
+            senderIds.map(async (id) => {
+              const sender = current.users.find((user) => user.id === id)
+              const contact = current.contacts.find((item) => item.userId === id)
+              const phone = sender?.phone || contact?.phone || ''
+              return phone ? tomkayIdFor(phone).catch(() => '') : ''
+            }),
+          )
+        ).filter(Boolean)
+        if (recipients.length === 0) return
+        await sendTomkayPayload(recipients, { type: 'receipt', receipts: pending })
+      })()
+    },
+    [patch, scheduleRefresh],
+  )
+
+  const setTyping = useCallback(
+    (conversationId: string, isTyping: boolean) => {
+      const me = stateRef.current.me
+      if (!me) return
+      const previous = typingTimer.current[conversationId]
+      if (previous) window.clearTimeout(previous)
+      typingTimer.current[conversationId] = window.setTimeout(() => {
+        const entry = {
+          conversation_id: conversationId,
+          user_id: me.id,
+          is_typing: isTyping,
+          updated_at: new Date().toISOString(),
+        }
+        if (supabase) void supabase.from('typing').upsert(entry, { onConflict: 'conversation_id,user_id' })
+        void (async () => {
+          const recipients = await resolveTomkayRecipients(conversationId)
+          if (recipients.length === 0) return
+          await sendTomkayPayload(recipients, { type: 'typing', entry })
+        })()
+        delete typingTimer.current[conversationId]
+      }, isTyping ? 350 : 100)
+    },
+    [resolveTomkayRecipients],
+  )
+
+  const startDirectChat = useCallback(
+    async (userId: string) => {
+      const me = stateRef.current.me
+      if (!me) return null
+      const existing = stateRef.current.conversations.find(
+        (conversation) => !conversation.isGroup && conversation.memberIds.includes(userId),
+      )
+      if (existing) return existing.id
+
+
+      if (!supabase) return null
+      const { data, error } = await supabase
+        .from('conversations')
+        .upsert({ id: directConversationId(me.id, userId), is_group: false, created_by: me.id })
+        .select()
+        .maybeSingle()
+      if (error || !data) return null
+      const timestamp = new Date().toISOString()
+      const created: Conversation = {
+        id: String(data.id),
+        isGroup: false,
+        name: String(data.name ?? ''),
+        avatarUrl: String(data.avatar_url ?? ''),
+        createdBy: String(data.created_by ?? me.id),
+        createdAt: String(data.created_at ?? timestamp),
+        updatedAt: String(data.updated_at ?? timestamp),
+        memberIds: [me.id, userId],
+        admins: [me.id],
+        mutedBy: [],
+      }
+      patch({ conversations: [created, ...stateRef.current.conversations.filter((item) => item.id !== created.id)] })
+      await supabase.from('conversation_members').insert({ conversation_id: data.id, user_id: me.id, role: 'admin' })
+      await supabase.from('conversation_members').insert({ conversation_id: data.id, user_id: userId, role: 'member' })
+      await refresh()
+      return String(data.id)
+    },
+    [patch, refresh],
+  )
+
+  const createGroup = useCallback(
+    async (name: string, about: string, memberIds: string[], avatar?: File) => {
+      const me = stateRef.current.me
+      if (!me) return null
+      if (!settingsRef.current.allowGroupCreation) throw new Error('groups_disabled')
+      const total = new Set([me.id, ...memberIds]).size
+      if (total > settingsRef.current.maxGroupMembers) throw new Error('group_full')
+      const id = uid('conv')
+      let avatarUrl = ''
+      if (avatar) {
+        avatarUrl = !supabase
+          ? await readFileAsDataUrl(avatar)
+          : await uploadToStorage(AVATARS_BUCKET, `groups/${id}/avatar-${Date.now()}`, avatar, avatar.type)
+      }
+      if (!avatarUrl) avatarUrl = avatarDataUrl(name || 'KAYTOM', id)
+
+
+      const client = supabase
+      if (!client) return null
+      const { error } = await client.from('conversations').insert({
+        id,
+        is_group: true,
+        name,
+        about,
+        avatar_url: avatarUrl,
+        created_by: me.id,
+      })
+      if (error) return null
+      await client.from('conversation_members').insert({ conversation_id: id, user_id: me.id, role: 'admin' })
+      const otherMembers = memberIds
+        .filter((memberId) => memberId !== me.id)
+        .map((userId) => ({ conversation_id: id, user_id: userId, role: 'member' }))
+      if (otherMembers.length > 0) await client.from('conversation_members').insert(otherMembers)
+      await refresh()
+      return id
+    },
+    [patch, refresh],
+  )
+
+  const updateConversation = useCallback(
+    async (id: string, conversationPatch: Partial<Pick<Conversation, 'name' | 'avatarUrl'>>) => {
+      const conversation = stateRef.current.conversations.find((item) => item.id === id)
+      if (!conversation) return
+      const updated = { ...conversation, ...conversationPatch }
+      if (!supabase) return
+      await supabase
+        .from('conversations')
+        .update({ name: updated.name, avatar_url: updated.avatarUrl })
+        .eq('id', id)
+      scheduleRefresh()
+    },
+    [patch, scheduleRefresh],
+  )
+
+  const addMember = useCallback(
+    async (conversationId: string, userId: string) => {
+      const conversation = stateRef.current.conversations.find((item) => item.id === conversationId)
+      if (!conversation || conversation.memberIds.includes(userId)) return
+      if (conversation.memberIds.length >= settingsRef.current.maxGroupMembers) throw new Error('group_full')
+      if (!supabase) return
+      await supabase.from('conversation_members').insert({ conversation_id: conversationId, user_id: userId, role: 'member' })
+      scheduleRefresh()
+    },
+    [patch, scheduleRefresh],
+  )
+
+  const removeMember = useCallback(
+    async (conversationId: string, userId: string) => {
+      const conversation = stateRef.current.conversations.find((item) => item.id === conversationId)
+      if (!conversation) return
+      if (!supabase) return
+      await supabase.from('conversation_members').delete().eq('conversation_id', conversationId).eq('user_id', userId)
+      scheduleRefresh()
+    },
+    [patch, scheduleRefresh],
+  )
+
+  const toggleAdmin = useCallback(
+    async (conversationId: string, userId: string) => {
+      const conversation = stateRef.current.conversations.find((item) => item.id === conversationId)
+      if (!conversation) return
+      const isAdmin = conversation.admins.includes(userId)
+      const role: MemberRole = isAdmin ? 'member' : 'admin'
+      if (!supabase) return
+      await supabase
+        .from('conversation_members')
+        .update({ role })
+        .eq('conversation_id', conversationId)
+        .eq('user_id', userId)
+      scheduleRefresh()
+    },
+    [patch, scheduleRefresh],
+  )
+
+  const leaveGroup = useCallback(
+    async (conversationId: string) => {
+      await removeMember(conversationId, stateRef.current.me?.id ?? '')
+      patch({ activeId: null })
+    },
+    [patch, removeMember],
+  )
+
+  const toggleMute = useCallback(
+    async (conversationId: string) => {
+      const me = stateRef.current.me
+      const conversation = stateRef.current.conversations.find((item) => item.id === conversationId)
+      if (!me || !conversation) return
+      const muted = conversation.mutedBy.includes(me.id)
+      const mutedBy = muted ? conversation.mutedBy.filter((id) => id !== me.id) : [...conversation.mutedBy, me.id]
+      if (!supabase) return
+      await supabase.from('conversations').update({ muted_by: mutedBy }).eq('id', conversationId)
+      scheduleRefresh()
+    },
+    [patch, scheduleRefresh],
+  )
+
+  const searchUsers = useCallback(
+    async (query: string) => {
+      const trimmed = query.trim()
+      if (!supabase || trimmed.length < 2) return []
+      const { data } = await supabase
+        .from('profiles')
+        .select('*')
+        .or(`display_name.ilike.%${trimmed}%,email.ilike.%${trimmed}%,phone.ilike.%${trimmed}%`)
+        .limit(20)
+      return (data ?? []).map((row: Record<string, any>) => mapProfile(row))
+    },
+    [],
+  )
+
+  const addContact = useCallback(
+    async (input: Pick<Contact, 'name' | 'phone' | 'email'> & { avatarUrl?: string; source?: Contact['source'] }) => {
+      const me = stateRef.current.me
+      if (!me) throw new Error('auth_required')
+      const name = input.name.trim()
+      const defaultDialCode = dialCodeFromPhone(me.phone || getOwnPhone())
+      const phone = toE164(input.phone, defaultDialCode)
+      const email = input.email.trim()
+      const matched = stateRef.current.users.find((user) => contactMatchesUser({ ...input, name, phone, email }, user))
+      const existing = stateRef.current.contacts.find((contact) => sameContactIdentity(contact, { name, phone, email }))
+      if (existing) {
+        const merged: Contact = {
+          ...existing,
+          name: name || existing.name,
+          phone: phone || existing.phone,
+          email: email || existing.email,
+          avatarUrl: input.avatarUrl || existing.avatarUrl,
+          userId: matched?.id ?? existing.userId,
+        }
+        if (supabase) {
+          const { error } = await supabase
+            .from('contacts')
+            .update({
+              name: merged.name,
+              phone: merged.phone,
+              email: merged.email,
+              avatar_url: merged.avatarUrl,
+              user_ref: merged.userId ?? null,
+            })
+            .eq('id', existing.id)
+            .eq('user_id', me.id)
+          if (error) throw error
+        }
+        patch({ contacts: stateRef.current.contacts.map((contact) => (contact.id === existing.id ? merged : contact)) })
+        if (backendKind === 'local') await refresh()
+        return merged
+      }
+      const id = uuid()
+      let userId = matched?.id
+      // Yerel modda eklenen her kişi gerçek bir KAYTOM kullanıcısına dönüşür.
+      if (!userId && backendKind === 'local') {
+        userId = ensureLocalContactUser({ name, phone, email })
+      }
+      const contact: Contact = {
+        id,
+        name,
+        phone,
+        email,
+        avatarUrl: input.avatarUrl || avatarDataUrl(name, id),
+        source: input.source ?? 'manual',
+        userId,
+        createdAt: new Date().toISOString(),
+      }
+
+
+      if (supabase) {
+        const { error } = await supabase.from('contacts').insert({
+          id: contact.id,
+          user_id: me.id,
+          name: contact.name,
+          phone: contact.phone,
+          email: contact.email,
+          avatar_url: contact.avatarUrl,
+          source: contact.source,
+          user_ref: contact.userId ?? null,
+          created_at: contact.createdAt,
+        })
+        if (error) throw error
+      }
+      patch({ contacts: [contact, ...stateRef.current.contacts] })
+      if (backendKind === 'local') await refresh()
+      return contact
+    },
+    [patch, refresh],
+  )
+
+  const importDeviceContacts = useCallback(async (defaultDialCode = '', requestPermission = false) => {
+    const me = stateRef.current.me
+    if (!me) throw new Error('auth_required')
+    const rawContacts = await readDeviceContacts(defaultDialCode, requestPermission)
+    if (rawContacts.length === 0) return 0
+
+    const current = stateRef.current.contacts
+    const byIdentity = new Map<string, Contact>()
+    current.forEach((contact) => byIdentity.set(contactIdentity(contact), contact))
+    const fresh: Contact[] = []
+    const updated: Contact[] = []
+    rawContacts.forEach((raw) => {
+      let existing = byIdentity.get(contactIdentity(raw))
+      if (!existing) existing = current.find((contact) => sameContactIdentity(contact, raw))
+      if (existing) {
+        // Aynı numara yeniden okunduğunda yeni satır oluşturma; ad/avatar güncellenir.
+        updated.push({
+          ...existing,
+          name: raw.name || existing.name,
+          phone: raw.phone || existing.phone,
+          email: raw.email || existing.email,
+          avatarUrl: raw.avatarUrl || existing.avatarUrl,
+          source: existing.source === 'device' ? 'device' : existing.source,
+        })
+        return
+      }
+      const matched = stateRef.current.users.find((user) => contactMatchesUser(raw, user))
+      const userId = matched?.id ?? (backendKind === 'local'
+        ? ensureLocalContactUser({ name: raw.name, phone: raw.phone, email: raw.email })
+        : undefined)
+      const contact = { ...raw, id: uuid(), userId }
+      fresh.push(contact)
+      byIdentity.set(contactIdentity(contact), contact)
+    })
+    if (fresh.length === 0 && updated.length === 0) return 0
+
+    const toRow = (contact: Contact) => ({
+      id: contact.id,
+      user_id: me.id,
+      name: contact.name,
+      phone: contact.phone,
+      email: contact.email,
+      avatar_url: contact.avatarUrl,
+      source: contact.source,
+      user_ref: contact.userId ?? null,
+      created_at: contact.createdAt,
+    })
+
+    if (supabase) {
+      if (fresh.length > 0) {
+        const { error } = await supabase.from('contacts').insert(fresh.map(toRow))
+        if (error) throw error
+      }
+      if (updated.length > 0) {
+        const { error } = await supabase.from('contacts').upsert(updated.map(toRow))
+        if (error) throw error
+      }
+    }
+    const mergedById = new Map(updated.map((contact) => [contact.id, contact]))
+    patch({ contacts: [...fresh, ...current.map((contact) => mergedById.get(contact.id) ?? contact)] })
+    if (backendKind === 'local') await refresh()
+    return fresh.length + updated.length
+  }, [patch, refresh])
+
+  const checkContactsPermission = useCallback(async () => {
+    if (!Capacitor.isNativePlatform()) return true
+    const status = await ensureContactsPermission()
+    setContactsPermissionDenied(status === 'denied')
+    return status === 'granted'
+  }, [])
+
+  const retryContactsImport = useCallback(async (requestPermission = true) => {
+    const me = stateRef.current.me
+    if (!me) return 0
+    try {
+      const defaultDialCode = dialCodeFromPhone(me.phone || getOwnPhone())
+      const count = await importDeviceContacts(defaultDialCode, requestPermission)
+      try {
+        localStorage.setItem(`${AUTO_CONTACTS_KEY}_${me.id}`, 'true')
+      } catch {
+        /* storage unavailable */
+      }
+      setContactsPermissionDenied(false)
+      return count
+    } catch (error) {
+      setContactsPermissionDenied(error instanceof Error && error.message === 'contacts_denied')
+      throw error
+    }
+  }, [importDeviceContacts])
+
+  const removeContact = useCallback(
+    async (contactId: string) => {
+      const me = stateRef.current.me
+      if (!me) return
+      if (supabase) {
+        const { error } = await supabase.from('contacts').delete().eq('id', contactId).eq('user_id', me.id)
+        if (error) throw error
+      }
+      patch({ contacts: stateRef.current.contacts.filter((contact) => contact.id !== contactId) })
+    },
+    [patch],
+  )
+
+  const isBlocked = useCallback((id: string | undefined): boolean => {
+    return Boolean(id && blockedRef.current.includes(id))
+  }, [])
+
+  const toggleBlock = useCallback(async (id: string, blocked?: boolean) => {
+    const already = blockedRef.current.includes(id)
+    const nextBlocked = blocked ?? !already
+    const next = nextBlocked
+      ? already
+        ? blockedRef.current
+        : [...blockedRef.current, id]
+      : blockedRef.current.filter((item) => item !== id)
+    blockedRef.current = next
+    setBlockedIds(next)
+    try {
+      localStorage.setItem(BLOCKED_KEY, JSON.stringify(next))
+    } catch {
+      /* storage unavailable */
+    }
+    if (supabase && stateRef.current.me) {
+      void (async () => {
+        if (nextBlocked) {
+          await supabase!.from('blocked_users').upsert({
+            user_id: stateRef.current.me!.id,
+            blocked_id: id,
+            created_at: new Date().toISOString(),
+          })
+        } else {
+          await supabase!.from('blocked_users').delete().eq('user_id', stateRef.current.me!.id).eq('blocked_id', id)
+        }
+      })()
+    }
+  }, [])
+
+  const startChatWithContact = useCallback(
+    async (contact: Contact) => {
+      const me = stateRef.current.me
+      if (!me) return null
+      const matched =
+        (contact.userId ? stateRef.current.users.find((user) => user.id === contact.userId) : undefined) ??
+        stateRef.current.users.find((user) => contactMatchesUser(contact, user))
+      if (matched) return startDirectChat(matched.id)
+
+      return null
+    },
+    [startDirectChat],
+  )
+
+  const setActiveId = useCallback(
+    (id: string | null) => {
+      patch({ activeId: id })
+      if (id) markRead(id)
+    },
+    [markRead, patch],
+  )
+
+  const setTheme = useCallback((next: ThemeMode) => {
+    setThemeState(next)
+    store(THEME_KEY, next)
+  }, [])
+
+  const setSoundEnabled = useCallback((enabled: boolean) => {
+    setSoundState(enabled)
+    store(SOUND_KEY, String(enabled))
+  }, [])
+
+  const setNotificationsEnabled = useCallback((enabled: boolean) => {
+    setNotificationsState(enabled)
+    store(NOTIFICATIONS_KEY, String(enabled))
+  }, [])
+
+  const updateSettings = useCallback(
+    async (patchSettings: Partial<AppSettings>) => {
+      const next = normalizeSettings({ ...settingsRef.current, ...patchSettings })
+      settingsRef.current = next
+      setSettingsState(next)
+      saveSettings(next)
+      if (supabase) {
+        const { error } = await supabase.from('app_settings').upsert({ id: true, settings: next, updated_at: new Date().toISOString() })
+        if (error) throw error
+      }
+    },
+    [],
+  )
+
+  const setUserRole = useCallback(
+    async (userId: string, role: 'admin' | 'user') => {
+      if (!supabase) return
+      if (backendKind === 'local' && isLocalOwner(userId)) return
+      const { error } = await supabase.from('profiles').update({ role }).eq('id', userId)
+      if (error) throw error
+      const update = (list: AppUser[]) => list.map((user) => (user.id === userId ? { ...user, role } : user))
+      patch({ users: update(stateRef.current.users), directory: update(stateRef.current.directory) })
+    },
+    [patch],
+  )
+
+  const setUserBanned = useCallback(
+    async (userId: string, banned: boolean) => {
+      if (!supabase) return
+      if (backendKind === 'local' && isLocalOwner(userId)) return
+      const { error } = await supabase.from('profiles').update({ banned }).eq('id', userId)
+      if (error) throw error
+      const update = (list: AppUser[]) => list.map((user) => (user.id === userId ? { ...user, banned } : user))
+      patch({ users: update(stateRef.current.users), directory: update(stateRef.current.directory) })
+    },
+    [patch],
+  )
+
+  const isAdmin = state.me?.role === 'admin'
+
+  /** Aynı ağdaki diğer KAYTOM cihazlarından gelen profilleri yerel listeye ekler. */
+  const mergeRemoteUsers = useCallback((peers: RelayPeer[]) => {
+    if (peers.length === 0) return
+    const remote: AppUser[] = peers
+      .filter((peer) => peer.id !== stateRef.current.me?.id)
+      .map((peer) => ({
+        id: peer.id,
+        email: '',
+        displayName: peer.name || peer.id,
+        avatarUrl: '',
+        about: '',
+        phone: String(peer.phone ?? ''),
+        isOnline: true,
+        lastSeen: new Date().toISOString(),
+        role: 'user',
+        banned: false,
+      }))
+    if (remote.length === 0) return
+    const digits = (value: string) => String(value ?? '').replace(/\D/g, '').replace(/^00/, '')
+    const peerByPhone = new Map(
+      remote.filter((user) => digits(user.phone).length >= 7).map((user) => [digits(user.phone), user.id]),
+    )
+    const linkedContacts: Contact[] = []
+    stateRef.current.contacts.forEach((contact) => {
+      const peerId = peerByPhone.get(digits(contact.phone))
+      if (peerId && contact.userId !== peerId) linkedContacts.push({ ...contact, userId: peerId })
+    })
+    if (linkedContacts.length > 0 && supabase) {
+      void Promise.all(
+        linkedContacts.map((contact) =>
+          supabase.from('contacts').update({ user_ref: contact.userId }).eq('id', contact.id),
+        ),
+      )
+    }
+    setState((previous) => {
+      const users = new Map(previous.users.map((user) => [user.id, user]))
+      const directory = new Map(previous.directory.map((user) => [user.id, user]))
+      remote.forEach((user) => {
+        if (!users.has(user.id)) users.set(user.id, user)
+        if (!directory.has(user.id)) directory.set(user.id, user)
+      })
+      const contacts = previous.contacts.map((contact) => {
+        const linked = linkedContacts.find((item) => item.id === contact.id)
+        return linked ? { ...contact, userId: linked.userId } : contact
+      })
+      return { ...previous, users: [...users.values()], directory: [...directory.values()], contacts }
+    })
+  }, [])
+
+  // Yerel modda aynı ağdaki cihazlarla arama sinyali ve kullanıcı keşfi.
+  useEffect(() => {
+    if (!state.me || backendKind !== 'local') return
+    void startSignaling(
+      { id: state.me.id, name: state.me.displayName, phone: getOwnPhone() || state.me.phone },
+      {
+        onPeers: mergeRemoteUsers,
+        onSignal: (row) => window.dispatchEvent(new CustomEvent('kaytom:relay-signal', { detail: row })),
+      },
+    )
+    return () => stopSignaling()
+    // Telefon/ad değişimi aşağıda soket kapatılmadan uygulanır.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.me?.id, mergeRemoteUsers])
+
+  useEffect(() => {
+    if (!state.me || backendKind !== 'local') return
+    void updateSignalingIdentity({
+      id: state.me.id,
+      name: state.me.displayName,
+      phone: getOwnPhone() || state.me.phone,
+    })
+  }, [state.me?.id, state.me?.displayName, state.me?.phone, backendKind])
+
+  // Android'de uygulama açılır açılmaz rehber izni durumunu kontrol et/iste.
+  useEffect(() => {
+    if (!state.me || !Capacitor.isNativePlatform()) return
+    void checkContactsPermission().catch(() => {
+      setContactsPermissionDenied(true)
+    })
+  }, [state.me?.id, checkContactsPermission])
+
+  // Cihaza kurulum sonrası kişiler otomatik içe aktarılır. İzin ilk açılış akışında
+  // verildiğinde içe aktarma yeniden tetiklenir; arka planda izin dialogu açılmaz.
+  useEffect(() => {
+    const meId = state.me?.id
+    if (!meId || !settings.autoImportContacts || !Capacitor.isNativePlatform()) return
+    let running = false
+    const tryImport = async () => {
+      if (running) return
+      let alreadyDone = false
+      try {
+        alreadyDone = localStorage.getItem(`${AUTO_CONTACTS_KEY}_${meId}`) === 'true'
+      } catch {
+        alreadyDone = false
+      }
+      if (alreadyDone) return
+      running = true
+      try {
+        await retryContactsImport(false)
+      } catch {
+        // Hata durumu retryContactsImport içinde contactsPermissionDenied olarak işaretlenir.
+      } finally {
+        running = false
+      }
+    }
+    void tryImport()
+    const onContactsReady = (event: Event) => {
+      const granted = Boolean((event as CustomEvent<{ granted?: boolean }>).detail?.granted)
+      if (granted) void tryImport()
+    }
+    window.addEventListener(CONTACTS_PERMISSION_EVENT, onContactsReady)
+    return () => window.removeEventListener(CONTACTS_PERMISSION_EVENT, onContactsReady)
+  }, [state.me?.id, settings.autoImportContacts, retryContactsImport])
+
+  // Yönetici tarafından belirlenen oturum süresi dolunca otomatik çıkış.
+  useEffect(() => {
+    const minutes = settings.sessionTimeoutMinutes
+    if (!state.me || minutes <= 0 || !supabase) return
+    const timer = window.setTimeout(() => {
+      void supabase!.auth.signOut()
+      patch({ me: null, users: [], directory: [], conversations: [], messages: [], unread: {}, contacts: [], activeId: null })
+    }, minutes * 60_000)
+    return () => window.clearTimeout(timer)
+  }, [patch, settings.sessionTimeoutMinutes, state.me, state.mode])
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      ...state,
+      theme,
+      soundEnabled,
+      notificationsEnabled,
+      settings,
+      isAdmin,
+      updateSettings,
+      setUserRole,
+      setUserBanned,
+      signIn,
+      signUp,
+      signOut,
+      updateProfile,
+      setOwnPhoneNumber,
+      updateAvatar,
+      sendMessage,
+      sendLocation,
+      updateLocation,
+      stopLiveLocation,
+      deleteMessage,
+      markRead,
+      setTyping,
+      startDirectChat,
+      createGroup,
+      updateConversation,
+      addMember,
+      removeMember,
+      toggleAdmin,
+      leaveGroup,
+      toggleMute,
+      searchUsers,
+      addContact,
+      importDeviceContacts,
+      contactsPermissionDenied,
+      retryContactsImport,
+      checkContactsPermission,
+      removeContact,
+      blockedIds,
+      isBlocked,
+      toggleBlock,
+      startChatWithContact,
+      setActiveId,
+      setTheme,
+      setSoundEnabled,
+      setNotificationsEnabled,
+      refresh,
+      mergeRemoteUsers,
+      tomkayStatus,
+      tomkayServerUrl,
+      tomkayIdentityId,
+      setTomkayServer: setTomkayServer,
+      tomkaySecurityCodeFor,
+    }),
+    [
+      state,
+      theme,
+      soundEnabled,
+      notificationsEnabled,
+      settings,
+      isAdmin,
+      updateSettings,
+      setUserRole,
+      setUserBanned,
+      signIn,
+      signUp,
+      signOut,
+      updateProfile,
+      setOwnPhoneNumber,
+      updateAvatar,
+      sendMessage,
+      sendLocation,
+      updateLocation,
+      stopLiveLocation,
+      deleteMessage,
+      markRead,
+      setTyping,
+      startDirectChat,
+      createGroup,
+      updateConversation,
+      addMember,
+      removeMember,
+      toggleAdmin,
+      leaveGroup,
+      toggleMute,
+      searchUsers,
+      addContact,
+      importDeviceContacts,
+      contactsPermissionDenied,
+      retryContactsImport,
+      checkContactsPermission,
+      removeContact,
+      blockedIds,
+      isBlocked,
+      toggleBlock,
+      startChatWithContact,
+      setActiveId,
+      setTheme,
+      setSoundEnabled,
+      setNotificationsEnabled,
+      refresh,
+      mergeRemoteUsers,
+      tomkayStatus,
+      tomkayServerUrl,
+      tomkayIdentityId,
+      setTomkayServer,
+      tomkaySecurityCodeFor,
+    ],
+  )
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>
+}
+
+export function useApp(): AppContextValue {
+  const context = useContext(AppContext)
+  if (!context) throw new Error('useApp must be used inside AppProvider')
+  return context
+}
+
+export function useMessages(conversationId: string | null): Message[] {
+  const { messages } = useApp()
+  return useMemo(
+    () =>
+      conversationId
+        ? messages
+            .filter((message) => message.conversationId === conversationId)
+            .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+        : [],
+    [conversationId, messages],
+  )
+}
+
+export function useTypingUsers(conversationId: string | null, meId?: string): AppUser[] {
+  const { typing, users } = useApp()
+  return useMemo(
+    () =>
+      typing
+        .filter((entry) => entry.conversationId === conversationId && entry.userId !== meId)
+        .map((entry) => users.find((user) => user.id === entry.userId))
+        .filter((user): user is AppUser => Boolean(user)),
+    [conversationId, meId, typing, users],
+  )
+}
+
+export function messageStatus(message: Message, conversation: Conversation | undefined, meId: string): ReceiptStatus {
+  if (!conversation) return 'sent'
+  const others = conversation.memberIds.filter((id) => id !== meId)
+  if (others.length === 0) return 'sent'
+  const statuses = others.map((id) => message.receipts[id])
+  if (statuses.every((status) => status === 'read')) return 'read'
+  if (statuses.some((status) => status === 'read' || status === 'delivered')) return 'delivered'
+  return 'sent'
+}
+
+export function isMember(conversation: Conversation | undefined, userId: string | undefined): boolean {
+  return Boolean(conversation && userId && conversation.memberIds.includes(userId))
+}
+
+export function memberRole(conversation: Conversation | undefined, userId: string | undefined): MemberRole {
+  return conversation?.admins.includes(userId ?? '') ? 'admin' : 'member'
+}
+
+export { initials }

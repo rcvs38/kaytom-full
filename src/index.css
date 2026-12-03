@@ -126,6 +126,45 @@ button {
   white-space: pre-wrap;
 }
 
+/* Ayarlar > Sohbetler > Yazı tipi boyutu: yalnızca sohbet metinlerini ölçekler. */
+.kx-font-sm .message-text {
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+
+.kx-font-lg .message-text {
+  font-size: 1.125rem;
+  line-height: 1.6rem;
+}
+
+.kx-font-lg .composer-input {
+  font-size: 1.0625rem;
+}
+
+.kx-font-sm .composer-input {
+  font-size: 0.8125rem;
+}
+
+/* Bir kez görüntülenen medya: seçme, sürükleme ve uzun basma menüsü kapalı. */
+.view-once-guard {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.view-once-guard video::-webkit-media-controls-download-button,
+.view-once-guard audio::-webkit-media-controls-download-button {
+  display: none;
+}
+
+.view-once-guard video::-webkit-media-controls-enclosure {
+  overflow: hidden;
+}
+
+.video-note-ring {
+  background: conic-gradient(rgb(0 180 216) var(--progress, 0%), rgb(148 163 184 / 0.35) 0);
+}
+
 input[type='range'] {
   accent-color: #00b4d8;
 }

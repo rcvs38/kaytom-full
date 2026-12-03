@@ -1,5 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { App as CapacitorApp } from '@capacitor/app'
+import { Capacitor } from '@capacitor/core'
+import { Lock } from 'lucide-react'
 import { getStoredLanguage } from './i18n'
 import { useApp } from './lib/AppContext'
 import { OWNER_EMAIL } from './lib/localBackend'
@@ -8,11 +11,17 @@ import { backendKind } from './lib/supabase'
 import { requestStartupPermissions } from './lib/permissions'
 import { dialCodeFromPhone, phoneDigits, toE164 } from './lib/phone'
 import { applyPrivacySettings, startAutoLockWatcher, useAppLock } from './lib/security'
+import { clearTwoStepSession, isTwoStepSessionVerified } from './lib/kx/accountSecurity'
+import { useChatMeta, useChatsUnlocked } from './lib/kx/chatMeta'
+import { useKxPrefs } from './lib/kx/prefs'
+import { channelStore, followChannel, parseChannelLink, statusStore, updatesBadgeCount } from './lib/kx/updates'
+import { parseCallLink } from './lib/kx/callLinks'
 import type { Conversation } from './lib/types'
 import { cn } from './lib/utils'
 import { AdminPanel } from './components/AdminPanel'
 import { AuthScreen } from './components/AuthScreen'
 import { CallOverlay } from './components/CallOverlay'
+import { CallsPanel } from './components/CallsPanel'
 import { ChatPanel } from './components/ChatPanel'
 import { ContactsPanel } from './components/ContactsPanel'
 import { GroupModal } from './components/GroupModal'
@@ -23,12 +32,20 @@ import { QrPanel } from './components/QrPanel'
 import { SettingsPanel } from './components/SettingsPanel'
 import { Sidebar } from './components/Sidebar'
 import { WelcomeScreen } from './components/WelcomeScreen'
+import { ChatLockSecretDialog } from './components/kx/ChatLockDialogs'
+import { MainNav, type MainTab } from './components/kx/MainNav'
+import { SettingsHub } from './components/kx/settings/SettingsHub'
+import { TwoStepGate } from './components/kx/TwoStepGate'
+import { UpdatesPanel } from './components/kx/updates/UpdatesPanel'
+import { useToast } from './components/Toast'
 
 export default function App() {
   const { t } = useTranslation()
-  const { initializing, me, conversations, activeId, setActiveId, settings, isAdmin, setOwnPhoneNumber } = useApp()
+  const { show } = useToast()
+  const { initializing, me, conversations, activeId, setActiveId, settings, isAdmin, setOwnPhoneNumber, unread } = useApp()
   const [welcomeDone, setWelcomeDone] = useState(() => Boolean(getStoredLanguage()))
   const [phoneReady, setPhoneReady] = useState(() => Boolean(getOwnPhone()))
+  const [tab, setTab] = useState<MainTab>('chats')
   const [newChatOpen, setNewChatOpen] = useState(false)
   const [newGroupOpen, setNewGroupOpen] = useState(false)
   const [contactsSection, setContactsSection] = useState(false)
@@ -36,13 +53,29 @@ export default function App() {
   const [qrOpen, setQrOpen] = useState(false)
   const [adminOpen, setAdminOpen] = useState(false)
   const [editing, setEditing] = useState<Conversation | null>(null)
+  const [incomingCallLink, setIncomingCallLink] = useState('')
+  const [unlockOpen, setUnlockOpen] = useState(false)
+  const [twoStepOk, setTwoStepOk] = useState(() => isTwoStepSessionVerified())
   const locked = useAppLock()
+  const kxPrefs = useKxPrefs()
+  const chatMeta = useChatMeta()
+  const chatsUnlocked = useChatsUnlocked()
+  const statuses = statusStore.use()
+  const channels = channelStore.use()
 
   // Ekran gizliliğini uygula ve arka plandan dönünce otomatik kilidi başlat.
   useEffect(() => {
     void applyPrivacySettings()
     return startAutoLockWatcher()
   }, [])
+
+  // Çıkış yapılınca iki adımlı doğrulama oturumu sıfırlanır.
+  useEffect(() => {
+    if (!me && !initializing) {
+      clearTwoStepSession()
+      setTwoStepOk(false)
+    }
+  }, [initializing, me])
 
   // İlk açılışta kendi numarası olmayan kullanıcı için kayıt ekranını aç.
   // Yerel modda numara kayıtlı olsa bile sabit sahip kimliğinden numaradan
@@ -78,11 +111,62 @@ export default function App() {
 
   // Sohbet seçildiğinde Kişiler bölümü otomatik kapanır; iki görünüm aynı anda açık kalmaz.
   useEffect(() => {
-    if (activeId) setContactsSection(false)
+    if (activeId) {
+      setContactsSection(false)
+      setTab('chats')
+    }
   }, [activeId])
 
+  // Derin bağlantılar: arama bağlantısı ve kanal bağlantısı.
+  const handleLink = useCallback(
+    (raw: string) => {
+      if (/^kaytom:\/\/channel\//i.test(raw) || raw.startsWith('KAYTOM:CHANNEL:v1:')) {
+        const parsed = parseChannelLink(raw)
+        if (parsed) {
+          followChannel(parsed)
+          show(t('kx.channels.followed'), 'success')
+          setTab('updates')
+        }
+        return
+      }
+      if (parseCallLink(raw)) {
+        setActiveId(null)
+        setTab('calls')
+        setIncomingCallLink(raw)
+      }
+    },
+    [setActiveId, show, t],
+  )
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    const handle = CapacitorApp.addListener('appUrlOpen', (event) => handleLink(event.url))
+    return () => {
+      void handle.then((listener) => listener.remove())
+    }
+  }, [handleLink])
+
   const active = conversations.find((conversation) => conversation.id === activeId)
+  const activeLocked = Boolean(active && chatMeta[active.id]?.locked && !chatsUnlocked && kxPrefs.account.chatLockSecretSet)
+  const chatTab = tab === 'chats'
   const showSidebar = !active && !contactsSection
+  const showBottomNav = !(chatTab && (active || contactsSection))
+  const unreadTotal = Object.entries(unread).reduce(
+    (sum, [conversationId, count]) => (chatMeta[conversationId]?.locked || chatMeta[conversationId]?.archived ? sum : sum + count),
+    0,
+  )
+  const badges: Partial<Record<MainTab, number>> = {
+    updates: updatesBadgeCount(statuses, channels),
+    chats: unreadTotal,
+  }
+
+  const changeTab = (next: MainTab) => {
+    setTab(next)
+    if (next !== 'chats') {
+      setActiveId(null)
+      setContactsSection(false)
+    }
+  }
 
   if (initializing) {
     return (
@@ -111,29 +195,83 @@ export default function App() {
   if (!welcomeDone) return <WelcomeScreen onContinue={() => setWelcomeDone(true)} />
   if (!me) return <AuthScreen />
   if (!phoneReady) return <PhoneSetupScreen initialPhone={getOwnPhone() || me.phone} onDone={() => setPhoneReady(true)} />
+  if (kxPrefs.account.twoStepEnabled && !twoStepOk) return <TwoStepGate onVerified={() => setTwoStepOk(true)} />
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-panel">
-      <div className={cn('h-full w-full shrink-0 md:w-auto', showSidebar ? 'block' : 'hidden md:block')}>
-        <Sidebar
-          onNewChat={() => setNewChatOpen(true)}
-          onNewGroup={() => setNewGroupOpen(true)}
-          onContacts={() => {
-            setActiveId(null)
-            setContactsSection(true)
-          }}
-          onQr={() => setQrOpen(true)}
-          onSettings={() => setSettingsOpen(true)}
-          onProfile={() => setSettingsOpen(true)}
-          onAdmin={() => setAdminOpen(true)}
-        />
-      </div>
-      <div className={cn('h-full min-w-0 flex-1', active || contactsSection ? 'block' : 'hidden md:block')}>
-        {contactsSection ? (
-          <ContactsPanel open embedded onClose={() => setContactsSection(false)} />
-        ) : (
-          <ChatPanel conversation={active} onBack={() => setActiveId(null)} onEditGroup={setEditing} />
-        )}
+      <MainNav variant="rail" tab={tab} onTab={changeTab} badges={badges} />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 flex-1">
+          {chatTab ? (
+            <>
+              <div className={cn('h-full w-full shrink-0 md:w-auto', showSidebar ? 'block' : 'hidden md:block')}>
+                <Sidebar
+                  onNewChat={() => setNewChatOpen(true)}
+                  onNewGroup={() => setNewGroupOpen(true)}
+                  onContacts={() => {
+                    setActiveId(null)
+                    setContactsSection(true)
+                  }}
+                  onQr={() => setQrOpen(true)}
+                  onSettings={() => setSettingsOpen(true)}
+                  onProfile={() => setSettingsOpen(true)}
+                  onAdmin={() => setAdminOpen(true)}
+                />
+              </div>
+              <div className={cn('h-full min-w-0 flex-1', active || contactsSection ? 'block' : 'hidden md:block')}>
+                {contactsSection ? (
+                  <ContactsPanel open embedded onClose={() => setContactsSection(false)} />
+                ) : activeLocked ? (
+                  <section className="flex h-full flex-col items-center justify-center bg-panel px-8 text-center" data-testid="locked-gate">
+                    <span className="mb-4 flex h-16 w-16 items-center justify-center rounded-3xl bg-brand/10 text-brand">
+                      <Lock className="h-8 w-8" />
+                    </span>
+                    <h2 className="text-lg font-bold">{t('kx.lockedChats.gateTitle')}</h2>
+                    <p className="mt-2 max-w-xs text-sm text-muted">{t('kx.lockedChats.gateHint')}</p>
+                    <div className="mt-5 flex gap-2">
+                      <button type="button" className="btn-ghost border border-line" onClick={() => setActiveId(null)}>
+                        {t('common.back')}
+                      </button>
+                      <button type="button" className="btn-primary" onClick={() => setUnlockOpen(true)} data-testid="locked-gate-unlock">
+                        <Lock className="h-4 w-4" /> {t('kx.lock.unlock')}
+                      </button>
+                    </div>
+                  </section>
+                ) : (
+                  <ChatPanel conversation={active} onBack={() => setActiveId(null)} onEditGroup={setEditing} />
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="h-full min-w-0 flex-1">
+              {tab === 'updates' && (
+                <UpdatesPanel
+                  onOpenChat={(id) => {
+                    setTab('chats')
+                    setActiveId(id)
+                  }}
+                />
+              )}
+              {tab === 'calls' && (
+                <CallsPanel
+                  open
+                  embedded
+                  onClose={() => setTab('chats')}
+                  incomingLink={incomingCallLink}
+                  onLinkHandled={() => setIncomingCallLink('')}
+                />
+              )}
+              {tab === 'settings' && (
+                <SettingsHub
+                  onAdvanced={() => setSettingsOpen(true)}
+                  onQr={() => setQrOpen(true)}
+                  onAdmin={() => setAdminOpen(true)}
+                />
+              )}
+            </div>
+          )}
+        </div>
+        {showBottomNav && <MainNav variant="bottom" tab={tab} onTab={changeTab} badges={badges} />}
       </div>
 
       <NewChatModal
@@ -168,6 +306,7 @@ export default function App() {
       />
       <QrPanel open={qrOpen} onClose={() => setQrOpen(false)} />
       <AdminPanel open={adminOpen && isAdmin} onClose={() => setAdminOpen(false)} />
+      <ChatLockSecretDialog open={unlockOpen} mode="unlock" onClose={() => setUnlockOpen(false)} onDone={() => setUnlockOpen(false)} />
       <CallOverlay />
     </div>
   )

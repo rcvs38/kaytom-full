@@ -22,7 +22,22 @@ import {
 import { initials, readFileAsDataUrl, uid, uuid, avatarDataUrl } from './utils'
 import { encryptBody, publishPublicKey } from './e2ee'
 import { getSecurityPrefs } from './security'
-import { ensureLocalContactUser, ensureLocalOwner, isLocalOwner, OWNER_EMAIL } from './localBackend'
+import {
+  deleteLocalMedia,
+  ensureLocalContactUser,
+  ensureLocalOwner,
+  isLocalOwner,
+  OWNER_EMAIL,
+  storeIncomingMedia,
+} from './localBackend'
+import { isStoredPath } from './mediaUrl'
+import { getKxPrefs } from './kx/prefs'
+import { effectiveDisappearing, getChatMeta, patchChatMeta } from './kx/chatMeta'
+import { dispatchKxEnvelope, registerKxHandler, sendKx } from './kx/transport'
+import { isCompanionMode, mirrorMessage, ownDeviceTargets } from './kx/devices'
+import { allowsShareWith } from './kx/privacy'
+import { signalIncomingMessage } from './kx/tones'
+import { showMessageNotification } from './notifications'
 import { startSignaling, stopSignaling, updateSignalingIdentity, type RelayPeer } from './signaling'
 import {
   defaultTomkayServerUrl,
@@ -66,10 +81,12 @@ import type {
   AppUser,
   Contact,
   Conversation,
+  EventAnswer,
   LocationData,
   MemberRole,
   Message,
   MessageDraft,
+  MessageMeta,
   ReceiptStatus,
   AppSettings,
   ThemeMode,
@@ -92,6 +109,45 @@ function sameContactIdentity(a: ContactIdentityInput, b: ContactIdentityInput): 
   return false
 }
 
+/**
+ * Dosya aktarımı: küçük dosyalar mesajın içinde veri URL'si olarak gider
+ * (çevrimdışı kuyrukta ve MQTT'de güvenle taşınır). Daha büyük dosyalar
+ * Tomkay şifreli zarfı üzerinden parçalara bölünür; alıcı parçaları birleştirip
+ * kendi IndexedDB medya deposuna yazar. Böylece gönderenin yerel `blob:` yolu
+ * karşı cihazda erişilemez kalmanın önüne geçilir.
+ */
+/** Gönderilen mesaj bu süre içinde düzenlenebilir. */
+export const EDIT_WINDOW_MS = 15 * 60_000
+
+const INLINE_FILE_LIMIT_BYTES = 40 * 1024
+const FILE_CHUNK_BYTES = 256 * 1024
+const MAX_TRANSFER_BYTES = 24 * 1024 * 1024
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const step = 0x8000
+  for (let offset = 0; offset < bytes.length; offset += step) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + step))
+  }
+  return btoa(binary)
+}
+
+function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value)
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length))
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+  return bytes
+}
+
+interface IncomingFileTransfer {
+  messageId: string
+  total: number
+  received: number
+  chunks: Array<string | undefined>
+  meta: { name: string; size: number; mime: string }
+  updatedAt: number
+}
+
 export type Mode = 'supabase' | 'local'
 export type ConnectionState = 'connecting' | 'connected' | 'disconnected'
 
@@ -111,7 +167,7 @@ interface AppState {
   activeId: string | null
 }
 
-interface AppContextValue extends AppState {
+export interface AppContextValue extends AppState {
   theme: ThemeMode
   soundEnabled: boolean
   notificationsEnabled: boolean
@@ -132,6 +188,16 @@ interface AppContextValue extends AppState {
   updateLocation: (messageId: string, location: LocationData) => Promise<void>
   stopLiveLocation: (messageId: string) => Promise<void>
   deleteMessage: (messageId: string, forEveryone: boolean) => Promise<void>
+  /** Gönderilen mesajı ilk 15 dakika içinde düzenler. */
+  editMessage: (messageId: string, body: string) => Promise<void>
+  /** Anket oyu (boş liste = oyu geri çek). */
+  votePoll: (messageId: string, optionIds: string[]) => Promise<void>
+  /** Etkinlik katılım yanıtı. */
+  answerEvent: (messageId: string, answer: EventAnswer | null) => Promise<void>
+  /** Bir kez görüntülenen medya açıldı: medyayı sil ve göndericiye bildir. */
+  consumeViewOnce: (messageId: string) => Promise<void>
+  /** Sohbet için süreli mesaj süresini ayarlar ve karşı tarafa bildirir. */
+  setDisappearing: (conversationId: string, durationMs: number) => Promise<void>
   markRead: (conversationId: string) => void
   setTyping: (conversationId: string, isTyping: boolean) => void
   startDirectChat: (userId: string) => Promise<string | null>
@@ -146,6 +212,12 @@ interface AppContextValue extends AppState {
   addContact: (input: Pick<Contact, 'name' | 'phone' | 'email'> & { avatarUrl?: string; source?: Contact['source'] }) => Promise<Contact>
   importDeviceContacts: (defaultDialCode?: string, requestPermission?: boolean) => Promise<number>
   removeContact: (contactId: string) => Promise<void>
+  /** Sohbet satırı uzun basma menüsü: yalnızca mesaj geçmişini siler. */
+  clearChat: (conversationId: string) => Promise<void>
+  /** Kişiyi rehberden siler, mesaj geçmişini korur. */
+  deleteChatContact: (conversationId: string) => Promise<void>
+  /** Mesaj geçmişini, rehber kaydını ve sohbeti birlikte siler. */
+  deleteChatAndContact: (conversationId: string) => Promise<void>
   /** Engellenen kullanıcı/kişi kimlikleri. */
   blockedIds: string[]
   isBlocked: (id: string | undefined) => boolean
@@ -295,7 +367,23 @@ function mapMessage(row: Record<string, any>, receipts: Record<string, ReceiptSt
     deletedFor: Array.isArray(row.deleted_for) ? row.deleted_for.map(String) : [],
     replyTo: row.reply_to ? String(row.reply_to) : undefined,
     receipts,
+    meta: row.meta && typeof row.meta === 'object' ? (row.meta as MessageMeta) : undefined,
   }
+}
+
+/** Bildirimlerde gösterilecek kısa, ayarlara duyarlı mesaj özeti. */
+function incomingPreview(row: Record<string, any>): string {
+  const kind = String(row.kind ?? 'text')
+  if (row.meta?.viewOnce) return i18n.t('kx.viewOnce.notice')
+  if (kind === 'image') return `📷 ${i18n.t('chat.image')}`
+  if (kind === 'video') return `🎬 ${i18n.t('chat.video')}`
+  if (kind === 'audio') return `🎙️ ${i18n.t('chat.voiceNote')}`
+  if (kind === 'file') return `📎 ${i18n.t('chat.file')}`
+  if (kind === 'location') return `📍 ${i18n.t('location.message')}`
+  if (kind === 'contact') return `👤 ${i18n.t('kx.contactCard.title')}`
+  if (kind === 'poll') return `📊 ${String(row.meta?.poll?.question ?? i18n.t('kx.poll.title'))}`
+  if (kind === 'event') return `📅 ${String(row.meta?.event?.title ?? i18n.t('kx.event.title'))}`
+  return String(row.body ?? '').slice(0, 120)
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -337,6 +425,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const tomkayIdToUserRef = useRef(new Map<string, string>())
   /** Aynı mesaj hem Tomkay hem MQTT'den gelir; `row.id` ile tek kez işlenir. */
   const seenRemoteMessagesRef = useRef(new Set<string>())
+  /** Parçalı dosya aktarımlarının alıcı tarafındaki birleştirme tamponu. */
+  const incomingTransfersRef = useRef(new Map<string, IncomingFileTransfer>())
+  /** Parçalar mesajdan önce gelirse ekin mesaj kaydına sonradan eklenmesi. */
+  const pendingAttachmentsRef = useRef(new Map<string, Message['attachment']>())
 
   const patch = useCallback((partial: Partial<AppState>) => {
     setState((previous) => ({ ...previous, ...partial }))
@@ -594,6 +686,79 @@ export function AppProvider({ children }: { children: ReactNode }) {
   )
 
   /**
+   * Tomkay üzerinden parça parça gelen dosyayı birleştirir. Tüm parçalar
+   * tamamlanınca blob yerel medya deposuna yazılır ve mesaj kaydının eki
+   * güncellenir. Parçalar mesajdan önce gelirse ek, mesaj geldiğinde eklenir.
+   */
+  const applyIncomingFileChunk = useCallback(
+    async (payload: any) => {
+      if (!supabase || !payload?.transferId || !payload?.messageId) return
+      const transferId = String(payload.transferId)
+      const total = Number(payload.total)
+      const index = Number(payload.index)
+      if (!Number.isFinite(total) || total <= 0 || total > 1000) return
+      if (!Number.isInteger(index) || index < 0 || index >= total) return
+
+      let transfer = incomingTransfersRef.current.get(transferId)
+      if (!transfer) {
+        // Bellek şişmesini önle: yarım kalan eski aktarımları at.
+        const cutoff = Date.now() - 5 * 60 * 1000
+        incomingTransfersRef.current.forEach((item, key) => {
+          if (item.updatedAt < cutoff) incomingTransfersRef.current.delete(key)
+        })
+        if (incomingTransfersRef.current.size > 24) return
+        transfer = {
+          messageId: String(payload.messageId),
+          total,
+          received: 0,
+          chunks: new Array(total),
+          meta: {
+            name: String(payload.meta?.name ?? 'file'),
+            size: Number(payload.meta?.size ?? 0),
+            mime: String(payload.meta?.mime ?? 'application/octet-stream'),
+          },
+          updatedAt: Date.now(),
+        }
+        incomingTransfersRef.current.set(transferId, transfer)
+      }
+      if (transfer.total !== total) return
+      transfer.updatedAt = Date.now()
+      if (transfer.chunks[index]) return
+      transfer.chunks[index] = String(payload.data ?? '')
+      transfer.received += 1
+      if (transfer.received < transfer.total) return
+      incomingTransfersRef.current.delete(transferId)
+
+      try {
+        const blob = new Blob(
+          transfer.chunks.map((chunk) => base64ToBytes(chunk ?? '')),
+          { type: transfer.meta.mime || 'application/octet-stream' },
+        )
+        const safeName = transfer.meta.name.replace(/[^\w.\-]+/g, '_').slice(0, 120) || 'file'
+        const path = `incoming/${transfer.messageId}/${safeName}`
+        await storeIncomingMedia(path, blob)
+        const attachment: Message['attachment'] = {
+          name: transfer.meta.name,
+          size: blob.size || transfer.meta.size,
+          mime: transfer.meta.mime || 'application/octet-stream',
+          url: path,
+        }
+        const { data } = await supabase
+          .from('messages')
+          .update({ attachment })
+          .eq('id', transfer.messageId)
+          .select('id')
+          .maybeSingle()
+        if (!data?.id) pendingAttachmentsRef.current.set(transfer.messageId, attachment)
+        scheduleRefresh()
+      } catch {
+        /* bozuk aktarım sessizce atılır */
+      }
+    },
+    [scheduleRefresh],
+  )
+
+  /**
    * Uzaktan gelen yazılı mesaj (Tomkay zarfı VEYA MQTT `chat_message` paketi).
    * Gönderici ve sohbet üyeleri GÖNDERENİN yerel `user_...` kimliklerine göre
    * değil, TELEFON NUMARASINA göre bu cihazdaki kimliklere eşlenir.
@@ -676,6 +841,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         )
       }
 
+      // Dosya parçaları mesaj paketinden önce ulaştıysa birleştirilen eki kullan.
+      const pendingAttachment = pendingAttachmentsRef.current.get(messageId)
+      if (pendingAttachment) pendingAttachmentsRef.current.delete(messageId)
       await supabase.from('messages').upsert(
         {
           id: messageId,
@@ -683,16 +851,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
           sender_id: senderId,
           body: String(row.body ?? ''),
           kind: row.kind ?? 'text',
-          attachment: row.attachment ?? null,
+          attachment: pendingAttachment ?? row.attachment ?? null,
           duration: row.duration ?? null,
           location: row.location ?? null,
           reply_to: row.replyTo ?? null,
           created_at: String(row.createdAt ?? new Date().toISOString()),
+          meta: row.meta ?? null,
         },
         { onConflict: 'id' },
       )
       seenRemoteMessagesRef.current.add(messageId)
       if (seenRemoteMessagesRef.current.size > 500) seenRemoteMessagesRef.current.clear()
+
+      if (String(row.kind) === 'system' && typeof row.meta?.disappearing === 'number') {
+        patchChatMeta(conversationId, { disappearing: Number(row.meta.disappearing) })
+      }
+      void mirrorMessage(conversationId, messageId)
+
+      // Gelen mesaj için ses, titreşim ve (uygulama arka plandaysa) bildirim.
+      if (String(row.kind) !== 'system') {
+        const conversation = stateRef.current.conversations.find((item) => item.id === conversationId)
+        const muted = Boolean(conversation?.mutedBy.includes(meId))
+        const viewing =
+          stateRef.current.activeId === conversationId && typeof document !== 'undefined' && document.visibilityState === 'visible'
+        if (!muted && !blockedRef.current.includes(senderId)) {
+          if (soundRef.current || getKxPrefs().notifications.vibrate) signalIncomingMessage(isGroup, soundRef.current)
+          if (!viewing && notificationsRef.current) {
+            const locked = Boolean(getChatMeta(conversationId).locked)
+            const showPreview = getKxPrefs().notifications.preview && !locked
+            const title = isGroup ? String(remote?.name ?? '') || 'KAYTOM' : String(payload.sender?.name ?? 'KAYTOM')
+            void showMessageNotification(title, showPreview ? incomingPreview(row) : i18n.t('kx.notifications.newMessage'), conversationId)
+          }
+        }
+      }
       scheduleRefresh()
     },
     [ownPhone, scheduleRefresh],
@@ -703,6 +894,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (incoming: TomkayIncoming) => {
       const payload = incoming.payload
       if (!payload || typeof payload !== 'object' || !supabase) return
+      if (payload.type === 'kx') {
+        dispatchKxEnvelope(payload.kx)
+        return
+      }
       if (payload.type === 'call') {
         window.dispatchEvent(new CustomEvent('kaytom:tomkay-signal', { detail: payload.row }))
         return
@@ -717,15 +912,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
         scheduleRefresh()
         return
       }
+      if (payload.type === 'file_chunk') {
+        await applyIncomingFileChunk(payload)
+        return
+      }
       if (payload.type !== 'message') return
       await ingestRemoteMessage(payload)
     },
-    [ingestRemoteMessage, scheduleRefresh],
+    [applyIncomingFileChunk, ingestRemoteMessage, scheduleRefresh],
   )
 
   const connectTomkay = useCallback(async () => {
     const phone = ownPhone()
     if (!phone || backendKind !== 'local') return false
+    // Bağlı (yardımcı) cihaz, birincil cihazla aynı numarayı paylaşır; Tomkay kimliği
+    // numaradan türediği için ikinci bir anahtar kaydı birincil cihazı düşürürdü.
+    if (isCompanionMode()) return false
     const started = await startTomkay(phone, {
       onReady: (tomkayIdentity) => setTomkayIdentityId(tomkayIdentity.id),
       onMessage: (incoming) => void handleTomkayIncoming(incoming),
@@ -780,11 +982,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (backendKind !== 'local') return
     setInternetMessageHandler((row) => {
-      if (row?.kind !== 'chat_message' || !row.payload) return
+      if (!row?.payload) return
+      if (row.kind === 'kx_packet') {
+        dispatchKxEnvelope(row.payload)
+        return
+      }
+      if (row.kind === 'chat_file_chunk') {
+        void applyIncomingFileChunk(row.payload)
+        return
+      }
+      if (row.kind !== 'chat_message') return
       void ingestRemoteMessage(row.payload)
     })
     return () => setInternetMessageHandler(null)
-  }, [ingestRemoteMessage])
+  }, [applyIncomingFileChunk, ingestRemoteMessage])
 
   useEffect(() => startDiagnosticsRecorder(), [])
 
@@ -1125,6 +1336,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
 
       const now = new Date().toISOString()
+      // Süreli mesaj: sohbetin (veya varsayılan gizlilik ayarının) süresi dolunca iki tarafta da silinir.
+      const disappearingMs = draft.kind === 'system' ? 0 : effectiveDisappearing(conversationId)
+      const meta: MessageMeta | undefined =
+        draft.meta || disappearingMs > 0
+          ? {
+              ...(draft.meta ?? {}),
+              ...(disappearingMs > 0 ? { expiresAt: new Date(Date.now() + disappearingMs).toISOString() } : {}),
+            }
+          : undefined
       let message: Message = {
         id: uid('msg'),
         conversationId,
@@ -1138,15 +1358,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         deleted: false,
         replyTo: draft.replyTo,
         receipts: {},
+        meta,
       }
 
 
       const client = supabase
       if (!client) return null
       let attachment = draft.attachment
+      let outgoingBlob: Blob | null = null
       if (draft.attachment?.url.startsWith('blob:') || (draft.attachment && !draft.attachment.url.startsWith('http'))) {
         const response = await fetch(draft.attachment.url)
         const blob = await response.blob()
+        outgoingBlob = blob
         const extension = draft.attachment.name.split('.').pop() ?? 'bin'
         const safeExtension = extension.replace(/[^a-zA-Z0-9]/g, '').slice(0, 10) || 'bin'
         const path = `${conversationId}/${me.id}/${Date.now()}-${uid('f')}.${safeExtension}`
@@ -1166,6 +1389,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           location: draft.location ?? null,
           reply_to: draft.replyTo ?? null,
           created_at: now,
+          meta: meta ?? null,
         })
         .select()
         .maybeSingle()
@@ -1174,6 +1398,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       patch({
         messages: [...stateRef.current.messages.filter((item) => item.id !== message.id), message],
       })
+      void mirrorMessage(conversationId, message.id)
 
       // Yazılı mesaj, arama sinyalleri gibi HER İKİ kanaldan yayınlanır:
       // Tomkay şifreli zarf rölesi + MQTT havuzu. Alıcı `row.id` ile tekilleştirir.
@@ -1187,6 +1412,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ownPhone: ownPhone(),
           }
           const senderPhone = canonicalPeerPhone(ownPhone() || me.phone)
+          // Ek, alıcının erişemeyeceği yerel `row_...` yolu yerine veri URL'si
+          // (küçük dosya) ya da parçalı aktarım (büyük dosya) ile taşınır.
+          let payloadAttachment = attachment
+          let fileTotal = 0
+          if (attachment && outgoingBlob && backendKind === 'local') {
+            if (outgoingBlob.size <= INLINE_FILE_LIMIT_BYTES) {
+              try {
+                const dataUrl = await readFileAsDataUrl(outgoingBlob)
+                if (dataUrl.length < 70_000) payloadAttachment = { ...attachment, url: dataUrl }
+              } catch {
+                /* veri URL'si üretilemezse parçalı yola düşülür */
+              }
+            }
+            if (payloadAttachment === attachment && outgoingBlob.size <= MAX_TRANSFER_BYTES) {
+              payloadAttachment = { ...attachment, url: '' }
+              fileTotal = Math.ceil(outgoingBlob.size / FILE_CHUNK_BYTES)
+            }
+          }
           const payload = {
             type: 'message',
             sender: { id: me.id, name: me.displayName, phone: senderPhone },
@@ -1212,11 +1455,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
               conversationId,
               body: draft.body,
               kind: message.kind,
-              attachment,
+              attachment: payloadAttachment,
+              transfer: fileTotal > 0 ? { id: message.id, total: fileTotal } : undefined,
               duration: message.duration,
               location: message.location,
               replyTo: message.replyTo,
               createdAt: message.createdAt,
+              meta: message.meta,
             },
           }
 
@@ -1258,6 +1503,57 @@ export function AppProvider({ children }: { children: ReactNode }) {
             // Alıcı o an abone değilse QoS1 paketi kaybolabilir; aynı `row.id` ile bir kez
             // daha yayınlanır, alıcı tekrarı yok sayar.
             window.setTimeout(publish, 5000)
+          }
+
+          // 3) Büyük ek: alıcının okuyabileceği yolla parça parça aktarılır.
+          if (outgoingBlob && fileTotal > 0 && attachment) {
+            const transferId = message.id
+            const meta = { name: attachment.name, size: attachment.size, mime: attachment.mime }
+            if (tomkayIds.length > 0) {
+              for (let index = 0; index < fileTotal; index += 1) {
+                const slice = outgoingBlob.slice(index * FILE_CHUNK_BYTES, (index + 1) * FILE_CHUNK_BYTES)
+                const data = bytesToBase64(new Uint8Array(await slice.arrayBuffer()))
+                await sendTomkayPayload(
+                  tomkayIds,
+                  { type: 'file_chunk', transferId, messageId: message.id, conversationId, index, total: fileTotal, meta, data },
+                  { kind: 'message', conversationId, fromName: me.displayName },
+                )
+              }
+            } else if (backendKind === 'local') {
+              // Tomkay kimliği yoksa MQTT'nin 200 KB paket sınırına uygun parçala.
+              const mqttChunk = 48 * 1024
+              const mqttTotal = Math.ceil(outgoingBlob.size / mqttChunk)
+              for (let index = 0; index < mqttTotal; index += 1) {
+                const slice = outgoingBlob.slice(index * mqttChunk, (index + 1) * mqttChunk)
+                const data = bytesToBase64(new Uint8Array(await slice.arrayBuffer()))
+                const chunkPayload = {
+                  type: 'file_chunk',
+                  transferId,
+                  messageId: message.id,
+                  conversationId,
+                  index,
+                  total: mqttTotal,
+                  meta,
+                  data,
+                }
+                targets.forEach((item) => {
+                  if (!item.phone) return
+                  void sendInternetSignal(
+                    item.userId,
+                    {
+                      id: `${message.id}:${index}`,
+                      call_id: '',
+                      sender_id: me.id,
+                      receiver_id: item.userId,
+                      kind: 'chat_file_chunk',
+                      payload: chunkPayload,
+                      created_at: message.createdAt,
+                    },
+                    item.phone,
+                  )
+                })
+              }
+            }
           }
         } catch {
           /* teslim denemesi sessizce atlanır; mesaj yerelde kayıtlı */
@@ -1305,9 +1601,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
           .update({ location: updatedLocation })
           .eq('id', messageId)
           .eq('sender_id', current.me.id)
+        // Canlı konum karşı tarafta da güncellensin (en fazla 5 sn'de bir).
+        const phones = resolveMessageTargets(target.conversationId)
+          .map((item) => item.phone)
+          .filter(Boolean)
+        if (phones.length > 0) {
+          void sendKx(phones, 'msg_update', {
+            op: 'location',
+            messageId,
+            conversationId: target.conversationId,
+            location: { lat: updatedLocation.lat, lng: updatedLocation.lng, updatedAt: updatedLocation.updatedAt, live: updatedLocation.live },
+          })
+        }
       }
     },
-    [patch],
+    [patch, resolveMessageTargets],
   )
 
   const stopLiveLocation = useCallback(
@@ -1333,9 +1641,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
           .update({ location: updatedLocation })
           .eq('id', messageId)
           .eq('sender_id', current.me.id)
+        const phones = resolveMessageTargets(target.conversationId)
+          .map((item) => item.phone)
+          .filter(Boolean)
+        if (phones.length > 0) {
+          void sendKx(phones, 'msg_update', {
+            op: 'location',
+            messageId,
+            conversationId: target.conversationId,
+            location: { live: false, expiresAt: now, updatedAt: now },
+          })
+        }
       }
     },
-    [patch],
+    [patch, resolveMessageTargets],
   )
 
   const sendLocation = useCallback(
@@ -1417,23 +1736,260 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  /** Mesaj değişikliğini (düzenle/sil/oy/yanıt/görüntülendi) sohbetin diğer üyelerine ve bağlı cihazlara iletir. */
+  const broadcastUpdate = useCallback(
+    (conversationId: string, op: string, messageId: string, extra: Record<string, unknown> = {}) => {
+      const phones = [
+        ...resolveMessageTargets(conversationId)
+          .map((target) => target.phone)
+          .filter(Boolean),
+        ...ownDeviceTargets(),
+      ]
+      if (phones.length === 0) return
+      void sendKx(phones, 'msg_update', { op, messageId, conversationId, ...extra }, { allowSelf: true })
+    },
+    [resolveMessageTargets],
+  )
+
   const deleteMessage = useCallback(
     async (messageId: string, forEveryone: boolean) => {
       const me = stateRef.current.me
       if (!me) return
       if (!settingsRef.current.allowMessageDelete) throw new Error('delete_disabled')
       if (!supabase) return
+      const target = stateRef.current.messages.find((message) => message.id === messageId)
       if (forEveryone) {
-        await supabase.from('messages').update({ deleted: true, body: '' }).eq('id', messageId).eq('sender_id', me.id)
+        if (!target || target.senderId !== me.id) return
+        if (target.attachment && isStoredPath(target.attachment.url)) void deleteLocalMedia(target.attachment.url)
+        await supabase
+          .from('messages')
+          .update({ deleted: true, body: '', attachment: null, location: null, meta: null })
+          .eq('id', messageId)
+          .eq('sender_id', me.id)
+        broadcastUpdate(target.conversationId, 'delete', messageId)
       } else {
-        const target = stateRef.current.messages.find((message) => message.id === messageId)
         const next = Array.from(new Set([...(target?.deletedFor ?? []), me.id]))
         await supabase.from('messages').update({ deleted_for: next }).eq('id', messageId)
       }
       scheduleRefresh()
     },
-    [patch, scheduleRefresh],
+    [broadcastUpdate, scheduleRefresh],
   )
+
+  const editMessage = useCallback(
+    async (messageId: string, nextBody: string) => {
+      const me = stateRef.current.me
+      const target = stateRef.current.messages.find((message) => message.id === messageId)
+      if (!me || !target || target.senderId !== me.id || target.deleted) throw new Error('not_editable')
+      if (['system', 'poll', 'event', 'contact', 'location'].includes(target.kind)) throw new Error('not_editable')
+      if (Date.now() - Date.parse(target.createdAt) > EDIT_WINDOW_MS) throw new Error('edit_expired')
+      const body = nextBody.trim()
+      if (!body && !target.attachment) throw new Error('empty')
+      if (body.length > settingsRef.current.maxMessageLength) throw new Error('message_too_long')
+      const conversation = stateRef.current.conversations.find((item) => item.id === target.conversationId)
+      let storedBody = body
+      if (getSecurityPrefs().e2ee && body) {
+        const recipients = (conversation?.memberIds ?? [])
+          .filter((id) => id !== me.id)
+          .map((id) => stateRef.current.users.find((user) => user.id === id))
+          .filter((user): user is AppUser => Boolean(user))
+        try {
+          storedBody = await encryptBody(body, me, recipients)
+        } catch {
+          /* ortak anahtar yoksa düz metin yedeği */
+        }
+      }
+      const editedAt = new Date().toISOString()
+      const meta: MessageMeta = { ...(target.meta ?? {}), editedAt }
+      await supabase.from('messages').update({ body: storedBody, meta }).eq('id', messageId).eq('sender_id', me.id)
+      broadcastUpdate(target.conversationId, 'edit', messageId, { body, editedAt })
+      scheduleRefresh()
+    },
+    [broadcastUpdate, scheduleRefresh],
+  )
+
+  const ownVoterKey = useCallback(() => phoneDigits(ownPhone()), [ownPhone])
+
+  const votePoll = useCallback(
+    async (messageId: string, optionIds: string[]) => {
+      const me = stateRef.current.me
+      const target = stateRef.current.messages.find((message) => message.id === messageId)
+      const poll = target?.meta?.poll
+      if (!me || !target || !poll) return
+      const valid = optionIds.filter((id) => poll.options.some((option) => option.id === id))
+      const chosen = poll.multi ? valid : valid.slice(0, 1)
+      const key = ownVoterKey()
+      const votes = { ...poll.votes }
+      const voters = { ...poll.voters }
+      if (chosen.length === 0) {
+        delete votes[key]
+        delete voters[key]
+      } else {
+        votes[key] = chosen
+        voters[key] = me.displayName
+      }
+      const meta: MessageMeta = { ...(target.meta ?? {}), poll: { ...poll, votes, voters } }
+      patch({ messages: stateRef.current.messages.map((message) => (message.id === messageId ? { ...message, meta } : message)) })
+      await supabase.from('messages').update({ meta }).eq('id', messageId)
+      broadcastUpdate(target.conversationId, 'vote', messageId, { optionIds: chosen, name: me.displayName })
+    },
+    [broadcastUpdate, ownVoterKey, patch],
+  )
+
+  const answerEvent = useCallback(
+    async (messageId: string, answer: EventAnswer | null) => {
+      const me = stateRef.current.me
+      const target = stateRef.current.messages.find((message) => message.id === messageId)
+      const event = target?.meta?.event
+      if (!me || !target || !event) return
+      const key = ownVoterKey()
+      const rsvp = { ...event.rsvp }
+      const names = { ...event.names }
+      if (answer) {
+        rsvp[key] = answer
+        names[key] = me.displayName
+      } else {
+        delete rsvp[key]
+        delete names[key]
+      }
+      const meta: MessageMeta = { ...(target.meta ?? {}), event: { ...event, rsvp, names } }
+      patch({ messages: stateRef.current.messages.map((message) => (message.id === messageId ? { ...message, meta } : message)) })
+      await supabase.from('messages').update({ meta }).eq('id', messageId)
+      broadcastUpdate(target.conversationId, 'rsvp', messageId, { answer, name: me.displayName })
+    },
+    [broadcastUpdate, ownVoterKey, patch],
+  )
+
+  const consumeViewOnce = useCallback(
+    async (messageId: string) => {
+      const me = stateRef.current.me
+      const target = stateRef.current.messages.find((message) => message.id === messageId)
+      if (!me || !target || !target.meta?.viewOnce || target.meta.viewOnceOpened) return
+      if (target.attachment && isStoredPath(target.attachment.url)) await deleteLocalMedia(target.attachment.url)
+      const meta: MessageMeta = { ...target.meta, viewOnceOpened: true }
+      patch({
+        messages: stateRef.current.messages.map((message) =>
+          message.id === messageId ? { ...message, meta, attachment: undefined } : message,
+        ),
+      })
+      await supabase.from('messages').update({ meta, attachment: null }).eq('id', messageId)
+      if (target.senderId !== me.id) broadcastUpdate(target.conversationId, 'viewed', messageId)
+    },
+    [broadcastUpdate, patch],
+  )
+
+  const setDisappearing = useCallback(
+    async (conversationId: string, durationMs: number) => {
+      patchChatMeta(conversationId, { disappearing: durationMs })
+      await sendMessage(conversationId, {
+        body: i18n.t(durationMs > 0 ? 'kx.disappear.systemOn' : 'kx.disappear.systemOff', {
+          duration: i18n.t(`kx.disappear.d${Math.round(durationMs / 3_600_000)}`, { defaultValue: '' }),
+        }),
+        kind: 'system',
+        meta: { disappearing: durationMs },
+      })
+    },
+    [sendMessage],
+  )
+
+  /** Başka bir cihazdan gelen mesaj güncellemesini (düzenle/sil/oy/yanıt/görüntülendi/canlı konum) uygular. */
+  const applyMessageUpdate = useCallback(
+    async (data: any, envelope: { from: { phone: string; name: string }; at: string }) => {
+      const current = stateRef.current
+      const me = current.me
+      const id = String(data?.messageId ?? '')
+      const op = String(data?.op ?? '')
+      if (!me || !id || !op) return
+      const { data: row } = await supabase.from('messages').select('*').eq('id', id).maybeSingle()
+      if (!row) return
+      const lookup = { users: current.users, contacts: current.contacts, ownPhone: ownPhone() }
+      const senderPhone = String(row.sender_id) === me.id ? ownPhone() : resolvePeerPhone(String(row.sender_id), lookup)
+      const fromSender = Boolean(senderPhone) && samePhone(senderPhone, envelope.from.phone)
+      const voterKey = phoneDigits(envelope.from.phone)
+      const meta: MessageMeta = { ...(row.meta ?? {}) }
+      let changes: Record<string, unknown> | null = null
+
+      if (op === 'edit' && fromSender) {
+        const sentAt = Date.parse(String(row.created_at))
+        const editedAt = Date.parse(String(data.editedAt ?? envelope.at))
+        if (Number.isFinite(sentAt) && Number.isFinite(editedAt) && editedAt - sentAt <= EDIT_WINDOW_MS + 60_000) {
+          meta.editedAt = String(data.editedAt ?? envelope.at)
+          changes = { body: String(data.body ?? ''), meta }
+        }
+      } else if (op === 'delete' && fromSender) {
+        const attachment = row.attachment as { url?: string } | null
+        if (attachment?.url && isStoredPath(attachment.url)) void deleteLocalMedia(attachment.url)
+        changes = { deleted: true, body: '', attachment: null, location: null, meta: null }
+      } else if (op === 'vote' && meta.poll) {
+        const poll = meta.poll
+        const chosen: string[] = (Array.isArray(data.optionIds) ? data.optionIds : [])
+          .map(String)
+          .filter((optionId: string) => poll.options.some((option) => option.id === optionId))
+        const votes = { ...poll.votes }
+        const voters = { ...poll.voters }
+        if (chosen.length === 0) {
+          delete votes[voterKey]
+          delete voters[voterKey]
+        } else {
+          votes[voterKey] = poll.multi ? chosen : chosen.slice(0, 1)
+          voters[voterKey] = String(data.name ?? envelope.from.name ?? voterKey)
+        }
+        meta.poll = { ...poll, votes, voters }
+        changes = { meta }
+      } else if (op === 'rsvp' && meta.event) {
+        const event = meta.event
+        const rsvp = { ...event.rsvp }
+        const names = { ...event.names }
+        const answer = data.answer
+        if (answer === 'going' || answer === 'maybe' || answer === 'no') {
+          rsvp[voterKey] = answer
+          names[voterKey] = String(data.name ?? envelope.from.name ?? voterKey)
+        } else {
+          delete rsvp[voterKey]
+          delete names[voterKey]
+        }
+        meta.event = { ...event, rsvp, names }
+        changes = { meta }
+      } else if (op === 'viewed' && meta.viewOnce && String(row.sender_id) === me.id) {
+        const attachment = row.attachment as { url?: string } | null
+        if (attachment?.url && isStoredPath(attachment.url)) void deleteLocalMedia(attachment.url)
+        meta.viewOnceOpened = true
+        changes = { meta, attachment: null }
+      } else if (op === 'location' && fromSender && data.location && row.location?.live) {
+        changes = { location: { ...row.location, ...data.location } }
+      }
+      if (!changes) return
+      await supabase.from('messages').update(changes).eq('id', id)
+      scheduleRefresh()
+    },
+    [ownPhone, scheduleRefresh],
+  )
+
+  useEffect(() => registerKxHandler('msg_update', (data, envelope) => void applyMessageUpdate(data, envelope)), [applyMessageUpdate])
+
+  /** Süresi dolan (süreli) mesajları iki tarafta da temizler. */
+  useEffect(() => {
+    if (!state.me) return
+    const sweep = () => {
+      const now = Date.now()
+      const expired = stateRef.current.messages.filter(
+        (message) => message.meta?.expiresAt && Date.parse(message.meta.expiresAt) <= now,
+      )
+      if (expired.length === 0) return
+      const ids = expired.map((message) => message.id)
+      expired.forEach((message) => {
+        if (message.attachment && isStoredPath(message.attachment.url)) void deleteLocalMedia(message.attachment.url)
+      })
+      void (async () => {
+        await supabase.from('message_receipts').delete().in('message_id', ids)
+        await supabase.from('messages').delete().in('id', ids)
+        scheduleRefresh()
+      })()
+    }
+    sweep()
+    const timer = window.setInterval(sweep, 20_000)
+    return () => window.clearInterval(timer)
+  }, [scheduleRefresh, state.me?.id, state.messages.length])
 
   const markRead = useCallback(
     (conversationId: string) => {
@@ -1466,20 +2022,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ),
         )
         if (senderIds.length === 0) return
-        const recipients = (
-          await Promise.all(
-            senderIds.map(async (id) => {
-              const phone = resolvePeerPhone(id, {
-                users: current.users,
-                contacts: current.contacts,
-                ownPhone: getOwnPhone(),
-              })
-              return phone ? tomkayIdFor(phone).catch(() => '') : ''
-            }),
-          )
-        ).filter(Boolean)
-        if (recipients.length === 0) return
-        await sendTomkayPayload(recipients, { type: 'receipt', receipts: pending })
+        // Okundu bilgisi gizlilik ayarına uyar: izin yoksa gönderene yalnızca "iletildi" bildirilir.
+        for (const senderId of senderIds) {
+          const phone = resolvePeerPhone(senderId, {
+            users: current.users,
+            contacts: current.contacts,
+            ownPhone: getOwnPhone(),
+          })
+          if (!phone) continue
+          const recipient = await tomkayIdFor(phone).catch(() => '')
+          if (!recipient) continue
+          const allowRead = allowsShareWith('readReceipts', phone)
+          const receipts = pending
+            .filter((receipt) => current.messages.find((message) => message.id === receipt.message_id)?.senderId === senderId)
+            .map((receipt) => (allowRead ? receipt : { ...receipt, status: 'delivered' as const }))
+          if (receipts.length === 0) continue
+          await sendTomkayPayload([recipient], { type: 'receipt', receipts })
+        }
       })()
     },
     [patch, scheduleRefresh],
@@ -1858,6 +2417,89 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [patch],
   )
 
+  const purgeMessages = useCallback(
+    async (conversationId: string) => {
+      const ids = stateRef.current.messages.filter((item) => item.conversationId === conversationId).map((item) => item.id)
+      if (supabase && ids.length > 0) {
+        const receipts = await supabase.from('message_receipts').delete().in('message_id', ids)
+        if (receipts.error) throw receipts.error
+      }
+      if (supabase) {
+        const result = await supabase.from('messages').delete().eq('conversation_id', conversationId)
+        if (result.error) throw result.error
+      }
+      const current = stateRef.current
+      patch({
+        messages: current.messages.filter((item) => item.conversationId !== conversationId),
+        unread: { ...current.unread, [conversationId]: 0 },
+      })
+    },
+    [patch],
+  )
+
+  /** Sohbetin karşı tarafına ait tüm rehber kayıtlarını siler. */
+  const purgeContactOf = useCallback(
+    async (conversationId: string) => {
+      const current = stateRef.current
+      const me = current.me
+      const conversation = current.conversations.find((item) => item.id === conversationId)
+      if (!me || !conversation || conversation.isGroup) return
+      const otherId = conversation.memberIds.find((id) => id !== me.id)
+      if (!otherId) return
+      const other = current.users.find((user) => user.id === otherId)
+      const targets = current.contacts.filter(
+        (contact) => contact.userId === otherId || (other ? contactMatchesUser(contact, other) : false),
+      )
+      if (supabase) {
+        for (const contact of targets) {
+          const { error } = await supabase.from('contacts').delete().eq('id', contact.id).eq('user_id', me.id)
+          if (error) throw error
+        }
+      }
+      const removed = new Set(targets.map((contact) => contact.id))
+      patch({ contacts: stateRef.current.contacts.filter((contact) => !removed.has(contact.id)) })
+    },
+    [patch],
+  )
+
+  const clearChat = useCallback(
+    async (conversationId: string) => {
+      await purgeMessages(conversationId)
+      scheduleRefresh()
+    },
+    [purgeMessages, scheduleRefresh],
+  )
+
+  const deleteChatContact = useCallback(
+    async (conversationId: string) => {
+      await purgeContactOf(conversationId)
+      scheduleRefresh()
+    },
+    [purgeContactOf, scheduleRefresh],
+  )
+
+  const deleteChatAndContact = useCallback(
+    async (conversationId: string) => {
+      await purgeMessages(conversationId)
+      await purgeContactOf(conversationId)
+      if (supabase) {
+        const members = await supabase.from('conversation_members').delete().eq('conversation_id', conversationId)
+        if (members.error) throw members.error
+        const conversation = await supabase.from('conversations').delete().eq('id', conversationId)
+        if (conversation.error) throw conversation.error
+      }
+      const current = stateRef.current
+      const { [conversationId]: _removed, ...unread } = current.unread
+      patch({
+        conversations: current.conversations.filter((item) => item.id !== conversationId),
+        unread,
+        activeId: current.activeId === conversationId ? null : current.activeId,
+      })
+      scheduleRefresh()
+    },
+    [patch, purgeContactOf, purgeMessages, scheduleRefresh],
+  )
+
   const isBlocked = useCallback((id: string | undefined): boolean => {
     return Boolean(id && blockedRef.current.includes(id))
   }, [])
@@ -2050,6 +2692,120 @@ export function AppProvider({ children }: { children: ReactNode }) {
     })
   }, [state.me?.id, checkContactsPermission])
 
+  // OTOMATİK REHBER TARAMA & KAYTOM KULLANICILARINI OTOMATİK LİSTELEME
+  // Uygulama açıldığında/kurulduğunda otomatik rehber taraması yapar ve KAYTOM kullanıcılarını listeler
+  useEffect(() => {
+    const meId = state.me?.id
+    if (!meId || !Capacitor.isNativePlatform()) return
+
+    const autoMatchKAYTOMUsers = async () => {
+      try {
+        // 1. Rehber iznini otomatik iste (dialog açmaz)
+        const permission = await ensureContactsPermission(true)
+        if (permission !== 'granted') {
+          console.log('Rehber izni verilmedi veya reddedildi')
+          return
+        }
+
+        // 2. Rehberdeki tüm kişileri oku
+        const deviceContacts = await readDeviceContacts('', false)
+        
+        // 3. Mevcut KAYTOM kullanıcılarını al
+        const kaytomUsers = state.users.filter(user => user.id !== meId)
+        
+        // 4. Eşleşen kişileri bul ve otomatik olarak Kişiler listesine ekle
+        const matchedContacts: Contact[] = []
+        const now = new Date().toISOString()
+        
+        deviceContacts.forEach(deviceContact => {
+          // Telefon numarası normalleştirme
+          const normalizedPhone = deviceContact.phone ? toE164(deviceContact.phone, dialCodeFromPhone(deviceContact.phone)) : ''
+          
+          // KAYTOM kullanıcıları ile eşleştir
+          const matchedUser = kaytomUsers.find(user => {
+            if (user.phone && normalizedPhone) {
+              return phoneMatches(user.phone, normalizedPhone)
+            }
+            if (user.email && deviceContact.email) {
+              return normalizeEmail(user.email) === normalizeEmail(deviceContact.email)
+            }
+            return false
+          })
+          
+          if (matchedUser && !state.contacts.some(c => c.userId === matchedUser.id)) {
+            matchedContacts.push({
+              id: uid('contact'),
+              name: deviceContact.name || matchedUser.displayName,
+              phone: normalizedPhone || deviceContact.phone,
+              email: deviceContact.email || matchedUser.email,
+              avatarUrl: deviceContact.avatarUrl || matchedUser.avatarUrl,
+              source: 'device' as const,
+              userId: matchedUser.id,
+              createdAt: now
+            })
+          }
+        })
+        
+        // 5. Eşleşen kişileri veritabanına ekle
+        if (matchedContacts.length > 0 && supabase) {
+          for (const contact of matchedContacts) {
+            const { data: existing } = await supabase
+              .from('contacts')
+              .select('id')
+              .eq('user_ref', contact.userId)
+              .eq('created_by', meId)
+              .maybeSingle()
+            
+            if (!existing) {
+              await supabase.from('contacts').insert({
+                id: contact.id,
+                name: contact.name,
+                phone: contact.phone,
+                email: contact.email,
+                avatar_url: contact.avatarUrl,
+                source: contact.source,
+                user_ref: contact.userId,
+                created_by: meId,
+                created_at: now
+              })
+            }
+          }
+          
+          // 6. Kişiler listesini yenile
+          scheduleRefresh()
+          console.log(`Otomatik eşleştirme tamamlandı: ${matchedContacts.length} KAYTOM kullanıcısı bulundu`)
+        }
+        
+        // 7. İşlem tamamlandı işaretini kaydet (6 saatte bir tekrar)
+        localStorage.setItem(`${AUTO_CONTACTS_KEY}_${meId}`, Date.now().toString())
+        
+      } catch (error) {
+        console.error('Otomatik rehber tarama hatası:', error)
+      }
+    }
+
+    // İlk açılışta veya her 6 saatte bir otomatik tarama yap
+    const checkAndRun = async () => {
+      try {
+        const lastRun = parseInt(localStorage.getItem(`${AUTO_CONTACTS_KEY}_${meId}`) || '0')
+        const sixHours = 6 * 60 * 60 * 1000
+        
+        if (Date.now() - lastRun > sixHours || lastRun === 0) {
+          await autoMatchKAYTOMUsers()
+        }
+      } catch (error) {
+        console.error('Otomatik tarama zamanlama hatası:', error)
+      }
+    }
+    
+    // 3 saniye gecikmeyle başlat (kullanıcı deneyimini bozmamak için)
+    const timer = setTimeout(() => {
+      void checkAndRun()
+    }, 3000)
+    
+    return () => clearTimeout(timer)
+  }, [state.me?.id, state.users, state.contacts, supabase, scheduleRefresh])
+
   // Cihaza kurulum sonrası kişiler otomatik içe aktarılır. İzin ilk açılış akışında
   // verildiğinde içe aktarma yeniden tetiklenir; arka planda izin dialogu açılmaz.
   useEffect(() => {
@@ -2116,6 +2872,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       updateLocation,
       stopLiveLocation,
       deleteMessage,
+      editMessage,
+      votePoll,
+      answerEvent,
+      consumeViewOnce,
+      setDisappearing,
       markRead,
       setTyping,
       startDirectChat,
@@ -2133,6 +2894,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       retryContactsImport,
       checkContactsPermission,
       removeContact,
+      clearChat,
+      deleteChatContact,
+      deleteChatAndContact,
       blockedIds,
       isBlocked,
       toggleBlock,
@@ -2170,6 +2934,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       updateLocation,
       stopLiveLocation,
       deleteMessage,
+      editMessage,
+      votePoll,
+      answerEvent,
+      consumeViewOnce,
+      setDisappearing,
       markRead,
       setTyping,
       startDirectChat,
@@ -2187,6 +2956,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       retryContactsImport,
       checkContactsPermission,
       removeContact,
+      clearChat,
+      deleteChatContact,
+      deleteChatAndContact,
       blockedIds,
       isBlocked,
       toggleBlock,
@@ -2244,7 +3016,9 @@ export function messageStatus(message: Message, conversation: Conversation | und
   const others = conversation.memberIds.filter((id) => id !== meId)
   if (others.length === 0) return 'sent'
   const statuses = others.map((id) => message.receipts[id])
-  if (statuses.every((status) => status === 'read')) return 'read'
+  // Okundu bilgisi kapalıysa karşılıklılık gereği mavi tik de gösterilmez.
+  const readVisible = getKxPrefs().privacy.readReceipts !== 'nobody'
+  if (readVisible && statuses.every((status) => status === 'read')) return 'read'
   if (statuses.some((status) => status === 'read' || status === 'delivered')) return 'delivered'
   return 'sent'
 }
