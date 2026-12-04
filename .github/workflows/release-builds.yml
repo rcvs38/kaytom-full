@@ -92,7 +92,7 @@ jobs:
       - name: Gradle build
         env:
           ANDROID_HOME: /usr/local/lib/android/sdk
-        run: cd android && ./gradlew assembleDebug --no-daemon --stacktrace
+        run: cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Collect APKs
         shell: bash
