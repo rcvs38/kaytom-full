@@ -378,11 +378,25 @@ function sendUpdateProgress(received, total) {
   }
 }
 
-function downloadToFile(url, target) {
+function downloadToFile(url, target, redirects = 0) {
   return new Promise((resolve, reject) => {
-    const parsed = new URL(url)
+    let parsed
+    try {
+      parsed = new URL(url)
+    } catch {
+      reject(new Error('invalid_download_url'))
+      return
+    }
     const mod = parsed.protocol === 'https:' ? require('node:https') : require('node:http')
     const request = mod.get(parsed, (response) => {
+      // GitHub Release indirmeleri /releases/download → objects.githubusercontent.com
+      // adresine 302 ile yönlendirir; yönlendirmeleri elle takip et.
+      if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location && redirects < 6) {
+        response.resume()
+        const next = new URL(response.headers.location, parsed).href
+        resolve(downloadToFile(next, target, redirects + 1))
+        return
+      }
       if (response.statusCode !== 200 && response.statusCode !== 206) {
         reject(new Error('download_status_' + response.statusCode))
         response.resume()
