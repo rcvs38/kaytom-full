@@ -28,11 +28,11 @@ export function UpdateDialog() {
   useEffect(() => {
     const off = subscribeUpdateDialogs((info) => {
       setUpdate(info)
-      if (!info) {
-        setStage('idle')
-        setReceived(0)
-        setTotal(0)
-      }
+      // Her yeni bildirimde (yeni yayın / yeniden tetikleme) akışı temizle:
+      // "installing" durumunda asılı kalan buton yeniden aktif olur.
+      setStage('idle')
+      setReceived(0)
+      setTotal(0)
     })
     return off
   }, [])
