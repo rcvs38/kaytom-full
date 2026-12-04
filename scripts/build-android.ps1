@@ -23,6 +23,11 @@ npx cap sync android
 if ($LASTEXITCODE -ne 0) { throw 'cap sync basarisiz.' }
 
 Write-Host '[3/3] APK derleniyor (debug - dogrudan kurulum icin)...'
+# Gradle artimsal paketlemesi bayat assets/public'i gomebiliyor: ciktiyi silerek
+# paketlemenin dist'ten gelen EN YENI web varliklarini kullandigini garantileriz.
+if (Test-Path 'android\app\build\outputs\apk\debug') {
+  Remove-Item -Recurse -Force 'android\app\build\outputs\apk\debug'
+}
 Push-Location 'android'
 try {
   # stderr'i stdout'a birlestir: javac'in "veraltete API" notu PowerShell
@@ -35,12 +40,16 @@ try {
 
 $apk = Get-ChildItem -Path 'android\app\build\outputs\apk\debug' -Filter '*.apk' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if ($apk) {
-  $target = Join-Path (Get-Location) ('release\KAYTOM-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.apk')
   New-Item -ItemType Directory -Force -Path 'release' | Out-Null
-  Copy-Item $apk.FullName $target -Force
+  # Tarihli yedek + kalıcı "KAYTOM-GUNCEL.apk" (OTA/GitHub yayınları bu adı kullanır).
+  $dated = Join-Path (Get-Location) ('release\KAYTOM-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.apk')
+  $guncel = Join-Path (Get-Location) 'release\KAYTOM-GUNCEL.apk'
+  Copy-Item $apk.FullName $dated -Force
+  Copy-Item $apk.FullName $guncel -Force
   Write-Host ""
-  Write-Host "HAZIR: $target"
-  Write-Host "Boyut: $([math]::Round((Get-Item $target).Length / 1MB, 1)) MB"
+  Write-Host "HAZIR: $dated"
+  Write-Host "GUNCEL: $guncel"
+  Write-Host "Boyut: $([math]::Round((Get-Item $dated).Length / 1MB, 1)) MB"
 } else {
   throw 'APK dosyasi bulunamadi.'
 }
