@@ -158,7 +158,7 @@ export function AdminPanel({ open, onClose }: Props) {
             <Toggle label={t('admin.allowMessageDelete')} enabled={draft.allowMessageDelete} onChange={(value) => patch('allowMessageDelete', value)} />
           </Group>
           <Group title={t('admin.sectionFiles')}>
-            <NumberField label={t('admin.maxFileSize')} hint={t('admin.maxFileSizeHint')} value={draft.maxFileSizeMb} min={1} max={500} onChange={(value) => patch('maxFileSizeMb', value)} />
+            <NumberField label={t('admin.maxFileSize')} hint={t('admin.maxFileSizeHint')} value={draft.maxFileSizeMb} min={1} max={1024} onChange={(value) => patch('maxFileSizeMb', value)} />
             <div>
               <span className="mb-2 block text-xs font-semibold text-muted">{t('admin.allowedTypes')}</span>
               <div className="flex flex-wrap gap-2">

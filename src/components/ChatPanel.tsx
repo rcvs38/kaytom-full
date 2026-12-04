@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Check, Info, Languages, Phone, Search, Timer, Video, X } from 'lucide-react'
 import { isMember, memberRole, useApp, useMessages, useTypingUsers } from '../lib/AppContext'
 import { useCall } from '../lib/CallContext'
+import { registerBackHandler } from '../lib/backButton'
 import { setChatPrefs, useChatPrefs, type ReadSpeed } from '../lib/chatPrefs'
 import { effectiveDisappearing, useChatMeta } from '../lib/kx/chatMeta'
 import { useKxBlobUrl } from '../lib/kx/media'
@@ -78,6 +79,35 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
     setLanguageOpen(false)
   }, [conversation?.id])
 
+  // Android geri tuşu: önce açık medya önizlemesi, çekmece, dil/açık katmanlar
+  // kapanır; hiçbiri yoksa App seviyesi sohbet listesine döner.
+  useEffect(() => {
+    return registerBackHandler(() => {
+      if (media) {
+        setMedia(null)
+        return true
+      }
+      if (drawerOpen) {
+        setDrawerOpen(false)
+        return true
+      }
+      if (languageOpen) {
+        setLanguageOpen(false)
+        return true
+      }
+      if (timerOpen) {
+        setTimerOpen(false)
+        return true
+      }
+      if (searchOpen) {
+        setSearchOpen(false)
+        setSearch('')
+        return true
+      }
+      return false
+    })
+  }, [media, drawerOpen, languageOpen, timerOpen, searchOpen])
+
   if (!conversation) {
     return (
       <section className="hidden flex-1 flex-col items-center justify-center bg-panel px-6 text-center md:flex">
@@ -126,19 +156,20 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
 
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-panel">
-      <header className="safe-top relative z-10 flex items-center gap-2 border-b border-line bg-surface px-3 py-2.5 sm:px-5">
-        <button type="button" className="icon-btn md:hidden" onClick={onBack} aria-label={t('common.back')}>
+      <header className="safe-top relative z-10 flex items-center gap-0.5 border-b border-line bg-surface px-1.5 py-1.5 sm:gap-1.5 sm:px-5 sm:py-2.5">
+        <button type="button" className="icon-btn shrink-0 md:hidden" onClick={onBack} aria-label={t('common.back')}>
           <ArrowLeft className="h-5 w-5" />
         </button>
-        <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => setDrawerOpen(true)}>
+        <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left sm:gap-3" onClick={() => setDrawerOpen(true)}>
           <Avatar
+            size="sm"
             src={!conversation.isGroup && !canSeePeer(other?.phone, 'photo') ? undefined : conversationAvatar(conversation, users, me?.id ?? '')}
             name={title}
             online={conversation.isGroup ? undefined : Boolean(other?.isOnline) && canSeePeer(other?.phone, 'online') ? true : canSeePeer(other?.phone, 'online') ? false : undefined}
           />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm font-bold">{title}</span>
-            <span className="flex items-center gap-1 truncate text-xs text-muted">
+            <span className="flex items-center gap-1 truncate text-[11px] text-muted sm:text-xs">
               {disappearing > 0 && <Timer className="h-3 w-3 shrink-0 text-brand" aria-label={t('kx.disappear.title')} />}
               <span className="truncate">{subtitle()}</span>
             </span>
@@ -148,7 +179,7 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
           <>
             <button
               type="button"
-              className="icon-btn text-emerald-500"
+              className="header-call-btn text-emerald-500"
               onClick={() => void startCall(conversation.id, 'audio')}
               aria-label={t('call.startAudio')}
               title={t('call.startAudio')}
@@ -158,7 +189,7 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
             {settings.allowVideoCalls && (
               <button
                 type="button"
-                className="icon-btn text-brand"
+                className="header-call-btn text-brand"
                 onClick={() => void startCall(conversation.id, 'video')}
                 aria-label={t('call.startVideo')}
                 title={t('call.startVideo')}
@@ -168,30 +199,31 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
             )}
           </>
         )}
+        <span className="mx-0.5 hidden h-5 w-px shrink-0 bg-line sm:block" />
         <button
           type="button"
-          className={cn('icon-btn', (languageOpen || prefs.autoTranslate || prefs.autoRead) && 'text-brand')}
+          className={cn('header-sec-btn', (languageOpen || prefs.autoTranslate || prefs.autoRead) && 'text-brand')}
           onClick={() => setLanguageOpen((open) => !open)}
           aria-label={t('translate.title')}
           title={t('translate.title')}
         >
-          <Languages className="h-5 w-5" />
+          <Languages className="header-sec-icon" />
         </button>
         <button
           type="button"
-          className={cn('icon-btn', disappearing > 0 && 'text-brand')}
+          className={cn('header-sec-btn', disappearing > 0 && 'text-brand')}
           onClick={() => setTimerOpen(true)}
           aria-label={t('kx.disappear.title')}
           title={t('kx.disappear.title')}
           data-testid="disappearing-button"
         >
-          <Timer className="h-5 w-5" />
+          <Timer className="header-sec-icon" />
         </button>
-        <button type="button" className="icon-btn" onClick={() => setSearchOpen((open) => !open)} aria-label={t('chat.searchInChat')}>
-          {searchOpen ? <X className="h-5 w-5" /> : <Search className="h-5 w-5" />}
+        <button type="button" className="header-sec-btn" onClick={() => setSearchOpen((open) => !open)} aria-label={t('chat.searchInChat')}>
+          {searchOpen ? <X className="header-sec-icon" /> : <Search className="header-sec-icon" />}
         </button>
-        <button type="button" className="icon-btn" onClick={() => setDrawerOpen(true)} aria-label={t('chat.groupInfo')}>
-          <Info className="h-5 w-5" />
+        <button type="button" className="header-sec-btn" onClick={() => setDrawerOpen(true)} aria-label={t('chat.groupInfo')}>
+          <Info className="header-sec-icon" />
         </button>
       {languageOpen && (
         <>

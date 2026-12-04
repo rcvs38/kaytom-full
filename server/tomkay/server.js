@@ -7,27 +7,36 @@ require('./env').loadRuntimeEnv();
 const fcm = require('./fcm');
 
 const ED_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
-const MAX_ENV = 3 * 1024 * 1024, MAX_QUEUE = 2000, TTL = 30 * 24 * 3600 * 1000;
+// Zarf üst sınırı 4 MB: istemci büyük dosyaları ~2 MB'lık parçalara bölüp her
+// parçayı ayrı şifreli zarf olarak gönderir (1 GB'a kadar parçalı akış). Tek bir
+// zarf ya da WebSocket frame'i bu sınırı aşarsa istemci başka parçayacağı için
+// toplam dosya boyutu RAM'e değil diske yazılarak birleştirilir.
+const MAX_ENV = 4 * 1024 * 1024, MAX_QUEUE = 6000, TTL = 30 * 24 * 3600 * 1000;
 const validId = s => typeof s === 'string' && /^[a-z0-9_.-]{3,64}$/.test(s);
 const validKey = s => typeof s === 'string' && Buffer.from(s, 'base64').length === 32;
 
-// Telefon numarası normalizasyonu
+// Telefon numarası normalizasyonu: her giriş biçimini (+49..., 0049..., 017...,
+// 49... temiz rakam) aynı E.164 biçimine (+49176...) çevirir. Eski sürümde
+// +49176... girildiğinde "+49" bir kez daha eklenip "+4949176..." oluşuyor,
+// telefon eşleştirme tablosu ve gönderim adreslemesi birbirini bulamıyordu.
 function normalizePhoneNumber(phone) {
   if (typeof phone !== 'string') return null;
-  // Remove all non-digit characters
   let digits = phone.replace(/\D/g, '');
-  // Remove leading 00 and replace with +
+  if (!digits) return null;
+  // "00..." ülke kodu öneki olduğu gibi bırakılır
   if (digits.startsWith('00')) {
-    digits = '+' + digits.substring(2);
-  } else if (!digits.startsWith('+')) {
-    // Assume Germany if no country code
+    digits = digits.substring(2);
+  }
+  if (digits.startsWith('49') && digits.length >= 11 && !digits.startsWith('490')) {
+    // Zaten uluslararası Almanya koduyla: +4917682235965 / 4917682235965
+    digits = '+' + digits;
+  } else if (digits.startsWith('0')) {
+    // Ulusal biçim (0176...): ülke kodunu ekle
+    digits = '+49' + digits.substring(1);
+  } else {
+    // Çıplak numara: Almanya varsay
     digits = '+49' + digits;
   }
-  // Ensure + prefix
-  if (!digits.startsWith('+')) {
-    digits = '+' + digits;
-  }
-  // Remove any double plus
   digits = digits.replace(/\+\+/g, '+');
   return digits;
 }
@@ -41,7 +50,7 @@ function looksLikePhone(value) {
 }
 // /health yanitinda gorunur: Render'daki canli sunucunun hangi surumu
 // calistirdigini tek istekle dogrulamak icin artirilir.
-const RELAY_VERSION = '2026-12-04.3';
+const RELAY_VERSION = '2026-12-04.4';
 const PROTOCOL = 1;
 const STARTED_AT = Date.now();
 
@@ -154,7 +163,9 @@ function start(port, dbFile) {
     if (ws.authTimer.unref) ws.authTimer.unref();
 
     ws.on('message', raw => {
-      if (++ws.count > 60) return ws.close(4429, 'rate');
+      // Parçalı dosya aktarımı saniyede onlarca zarf gönderebilir; istek fırtınası
+      // koruması yine de aktif kalsın ama 60/sn eşiği büyük dosya akışını kırıyordu.
+      if (++ws.count > 300) return ws.close(4429, 'rate');
       let m; try { m = JSON.parse(raw); } catch { return; }
       const err = (code) => send(ws, { t: 'error', code, r: m.r });
 

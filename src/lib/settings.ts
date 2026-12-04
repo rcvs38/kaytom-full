@@ -9,7 +9,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultLanguage: 'tr',
   allowGroupCreation: true,
   maxGroupMembers: 50,
-  maxFileSizeMb: 500,
+  maxFileSizeMb: 1024,
   allowedFileTypes: ['image', 'video', 'audio', 'pdf', 'doc', 'zip'],
   allowVoiceNotes: true,
   allowLocation: true,

@@ -8,6 +8,7 @@ import { useChatPrefs } from '../lib/chatPrefs'
 import { envelopePreview, isValidEnvelopeString } from '../lib/crypto'
 import { isOnlyCustomEmoji, stripCustomEmojiTokens } from '../lib/customEmojis'
 import { decryptBody } from '../lib/e2ee'
+import { openDeviceMedia, kaytomFolderFor, saveMediaBlobToDevice } from '../lib/kaytomMedia'
 import { useMediaUrl } from '../lib/mediaUrl'
 import { detectLanguage, languageVoice } from '../lib/languages'
 import { READ_RATES, speakText, stopSpeaking } from '../lib/speech'
@@ -189,6 +190,32 @@ export function MessageBubble({ message, conversation, onReply, onMedia, onEdit 
     void audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
   }
 
+  // Android: dosyayı KAYTOM klasörüne kaydedip uygun uygulamayla açar; PC'de indirir.
+  const openFileAttachment = () => {
+    const attachment = message.attachment
+    if (!attachment) return
+    void (async () => {
+      try {
+        const response = await fetch(mediaUrl)
+        if (!response.ok) throw new Error('fetch_failed')
+        const blob = await response.blob()
+        const saved = await saveMediaBlobToDevice(
+          blob,
+          attachment.name,
+          attachment.mime || blob.type || 'application/octet-stream',
+          kaytomFolderFor(message.kind, attachment.name),
+        )
+        if (saved) {
+          const opened = await openDeviceMedia(saved.uri, attachment.mime || blob.type || 'application/octet-stream')
+          if (opened) return
+        }
+        downloadUrl(mediaUrl, attachment.name)
+      } catch {
+        downloadUrl(mediaUrl, attachment.name)
+      }
+    })()
+  }
+
   return (
     <div className={cn('group flex items-end gap-2 px-3 py-1 animate-bubble-in sm:px-6', mine ? 'justify-end' : 'justify-start')}>
       {!mine && conversation.isGroup && (
@@ -355,7 +382,7 @@ export function MessageBubble({ message, conversation, onReply, onMedia, onEdit 
               {showMedia && message.attachment && message.kind === 'file' && (
                 <button
                   type="button"
-                  onClick={() => downloadUrl(mediaUrl, message.attachment!.name)}
+                  onClick={openFileAttachment}
                   className={cn('mb-2 flex w-full items-center gap-2 rounded-xl p-2', mine ? 'bg-white/15' : 'bg-surface')}
                 >
                   <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand/15 text-brand">

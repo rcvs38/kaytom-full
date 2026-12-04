@@ -660,6 +660,8 @@ class LocalRealtimeChannel {
 
 const MEDIA_DB = 'kaytom-local-media'
 const MEDIA_STORE = 'objects'
+/** Parçalı dosya aktarımı: gelen her parça ayrı satır olarak diske (IndexedDB) yazılır. */
+const CHUNK_STORE = 'transfer-chunks'
 const objectUrls: Record<string, string> = {}
 let mediaDbPromise: Promise<IDBDatabase> | null = null
 
@@ -670,10 +672,13 @@ function openMediaDb(): Promise<IDBDatabase> {
       reject(new Error('IndexedDB unavailable'))
       return
     }
-    const request = indexedDB.open(MEDIA_DB, 1)
+    const request = indexedDB.open(MEDIA_DB, 2)
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(MEDIA_STORE)) {
         request.result.createObjectStore(MEDIA_STORE)
+      }
+      if (!request.result.objectStoreNames.contains(CHUNK_STORE)) {
+        request.result.createObjectStore(CHUNK_STORE)
       }
     }
     request.onsuccess = () => resolve(request.result)
@@ -766,6 +771,80 @@ export async function deleteLocalMedia(path: string): Promise<void> {
 export async function storeIncomingMedia(path: string, blob: Blob): Promise<string> {
   await storeMedia(path, blob)
   return path
+}
+
+/** Parçalı aktarım: gelen tek bir parçayı (base64) doğrudan IndexedDB'ye yazar. */
+export async function storeTransferChunk(transferId: string, index: number, base64Value: string): Promise<void> {
+  if (!base64Value || !indexedDB) return
+  const bytes = base64ToBytesSafe(base64Value)
+  const database = await openMediaDb()
+  await new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(CHUNK_STORE, 'readwrite')
+    transaction.objectStore(CHUNK_STORE).put(bytes, `${transferId}:${index}`)
+    transaction.oncomplete = () => resolve()
+    transaction.onerror = () => reject(transaction.error ?? new Error('IndexedDB chunk write failed'))
+  })
+}
+
+function base64ToBytesSafe(value: string): Uint8Array {
+  try {
+    const binary = atob(value)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    return bytes
+  } catch {
+    return new Uint8Array(0)
+  }
+}
+
+/** Tüm parçaları sırayla okuyup birleştirilmiş Uint8Array üretir (yalnızca tamamlama anında). */
+export async function readAllTransferChunks(transferId: string, total: number): Promise<Array<Uint8Array>> {
+  const parts: Array<Uint8Array> = []
+  if (!indexedDB) return parts
+  const database = await openMediaDb()
+  for (let index = 0; index < total; index += 1) {
+    const value = await new Promise<Uint8Array | undefined>((resolve, reject) => {
+      const request = database.transaction(CHUNK_STORE, 'readonly').objectStore(CHUNK_STORE).get(`${transferId}:${index}`)
+      request.onsuccess = () => {
+        const result = request.result
+        resolve(result instanceof Uint8Array ? result : result instanceof ArrayBuffer ? new Uint8Array(result) : undefined)
+      }
+      request.onerror = () => reject(request.error ?? new Error('IndexedDB chunk read failed'))
+    })
+    if (!value) return []
+    parts.push(value)
+  }
+  return parts
+}
+
+/** Aktarım tamamlandıktan / iptal edildikten sonra parça satırlarını temizler. */
+export async function deleteTransferChunks(transferId: string): Promise<void> {
+  if (!indexedDB) return
+  try {
+    const database = await openMediaDb()
+    const keys: string[] = []
+    await new Promise<void>((resolve) => {
+      const request = database.transaction(CHUNK_STORE, 'readonly').objectStore(CHUNK_STORE).openCursor()
+      request.onsuccess = () => {
+        const cursor = request.result
+        if (cursor) {
+          if (String(cursor.key).startsWith(`${transferId}:`)) keys.push(String(cursor.key))
+          cursor.continue()
+        } else {
+          resolve()
+        }
+      }
+      request.onerror = () => resolve()
+    })
+    const transaction = database.transaction(CHUNK_STORE, 'readwrite')
+    keys.forEach((key) => transaction.objectStore(CHUNK_STORE).delete(key))
+    await new Promise<void>((resolve) => {
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => resolve()
+    })
+  } catch {
+    /* temizlik isteğe bağlıdır */
+  }
 }
 
 async function readMedia(path: string): Promise<string> {

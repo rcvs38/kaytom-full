@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CircleDot, FileText, MapPin, Mic, Pencil, Plus, Send, Smile, X } from 'lucide-react'
-import { useApp } from '../lib/AppContext'
+import { MAX_FILE_BYTES, useApp } from '../lib/AppContext'
 import { audioDiagnostics, RecordingError, VoiceRecorder, type RecordingResult } from '../lib/audio'
 import { useChatPrefs } from '../lib/chatPrefs'
 import { CUSTOM_EMOJI_PACKS } from '../lib/customEmojis'
@@ -328,7 +328,9 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend, edit
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    if (file.size > settings.maxFileSizeMb * 1024 * 1024) return show(t('errors.fileTooLarge'), 'error')
+    // Kesin sınır: 1 GB (1.073.741.824 bayt). Ayar daha küçükse ayar uygulanır.
+    const maxBytes = Math.min(Math.max(settings.maxFileSizeMb, 1) * 1024 * 1024, MAX_FILE_BYTES)
+    if (file.size > maxBytes) return show(t('errors.fileTooLarge'), 'error')
     if (!isFileTypeAllowed(file, settings)) return show(t('admin.fileTypeBlocked'), 'error')
     const kind = fileKind(file.type, file.name)
     const url = URL.createObjectURL(file)
@@ -344,7 +346,8 @@ export function Composer({ conversationId, replyTo, onCancelReply, canSend, edit
   const pickPdfFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
-    const valid = files.filter((file) => file.size <= settings.maxFileSizeMb * 1024 * 1024)
+    const maxBytes = Math.min(Math.max(settings.maxFileSizeMb, 1) * 1024 * 1024, MAX_FILE_BYTES)
+    const valid = files.filter((file) => file.size <= maxBytes)
     if (valid.length === 0) return show(t('errors.fileTooLarge'), 'error')
     setPdfFiles(valid)
     setPdfOpen(true)

@@ -66,6 +66,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(KaytomNetworkPlugin.class);
         registerPlugin(KaytomRelayPlugin.class);
         registerPlugin(KaytomPushPlugin.class);
+        registerPlugin(KaytomMediaPlugin.class);
         super.onCreate(savedInstanceState);
 
         Bridge bridge = getBridge();

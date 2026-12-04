@@ -19,6 +19,15 @@
   .icon-btn {
     @apply flex h-9 w-9 items-center justify-center rounded-xl text-muted transition hover:bg-hoverbg hover:text-brand;
   }
+  .header-call-btn {
+    @apply flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition hover:bg-hoverbg;
+  }
+  .header-sec-btn {
+    @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-muted transition hover:bg-hoverbg hover:text-brand sm:h-10 sm:w-10;
+  }
+  .header-sec-icon {
+    @apply h-[18px] w-[18px] sm:h-5 sm:w-5;
+  }
   .card {
     @apply rounded-2xl border border-line bg-surface shadow-card;
   }

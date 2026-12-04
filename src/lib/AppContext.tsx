@@ -19,7 +19,7 @@ import {
   uploadPrivateMedia,
   uploadToStorage,
 } from './supabase'
-import { initials, readFileAsDataUrl, uid, uuid, avatarDataUrl } from './utils'
+import { initials, readFileAsDataUrl, uid, uuid, avatarDataUrl, fileKind } from './utils'
 import { encryptBody, publishPublicKey } from './e2ee'
 import { getSecurityPrefs } from './security'
 import {
@@ -29,8 +29,12 @@ import {
   isLocalOwner,
   OWNER_EMAIL,
   storeIncomingMedia,
+  storeTransferChunk,
+  readAllTransferChunks,
+  deleteTransferChunks,
 } from './localBackend'
 import { isStoredPath } from './mediaUrl'
+import { kaytomFolderFor, saveMediaBlobToDevice } from './kaytomMedia'
 import { getKxPrefs } from './kx/prefs'
 import { effectiveDisappearing, getChatMeta, patchChatMeta } from './kx/chatMeta'
 import { dispatchKxEnvelope, registerKxHandler, sendKx } from './kx/transport'
@@ -120,9 +124,21 @@ function sameContactIdentity(a: ContactIdentityInput, b: ContactIdentityInput): 
 /** Gönderilen mesaj bu süre içinde düzenlenebilir. */
 export const EDIT_WINDOW_MS = 15 * 60_000
 
+/**
+ * KAYTOM kesin dosya gönderim/alım sınırı: 1 GB (1.073.741.824 bayt).
+ * Büyük dosyalar `File.slice()` ile ~2 MB'lık parçalara bölünerek akışlı
+ * şekilde gönderilir; alıcı parçaları tek tek IndexedDB'ye yazar ve dosya
+ * RAM'de değil diske birleştirilir (OOM koruması).
+ */
+export const MAX_FILE_BYTES = 1024 * 1024 * 1024
+export const MAX_INLINE_FILE_BYTES = 700_000
+/** 40 KB altı dosyalar zarfa gömülür (çevrimdışı kuyrukta güvenle taşınır). */
 const INLINE_FILE_LIMIT_BYTES = 40 * 1024
-const FILE_CHUNK_BYTES = 256 * 1024
-const MAX_TRANSFER_BYTES = 24 * 1024 * 1024
+const FILE_CHUNK_BYTES = 2 * 1024 * 1024
+/** `MAX_FILE_BYTES` üzerindeki hiçbir dosya gönderilmez; akış sınırı 1 GB'dır. */
+export const MAX_TRANSFER_BYTES = MAX_FILE_BYTES
+/** Parçaların sunucu istek-saniye eşiğini aşmaması için her parça arası bekleme. */
+const FILE_CHUNK_DELAY_MS = 20
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -133,18 +149,10 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
-function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(value)
-  const bytes = new Uint8Array(new ArrayBuffer(binary.length))
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  return bytes
-}
-
 interface IncomingFileTransfer {
   messageId: string
   total: number
   received: number
-  chunks: Array<string | undefined>
   meta: { name: string; size: number; mime: string }
   updatedAt: number
 }
@@ -687,32 +695,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
   )
 
   /**
-   * Tomkay üzerinden parça parça gelen dosyayı birleştirir. Tüm parçalar
-   * tamamlanınca blob yerel medya deposuna yazılır ve mesaj kaydının eki
-   * güncellenir. Parçalar mesajdan önce gelirse ek, mesaj geldiğinde eklenir.
+   * Tomkay üzerinden parça parça gelen dosyayı birleştirir. Parçalar bellekte
+   * tutulmaz: her parça geldiği an `index` satırı olarak IndexedDB'ye yazılır
+   * (diske akışlı yazım, OOM koruması). Tüm parçalar tamamlanınca dosya tek
+   * seferde okunup yerel medya deposuna yazılır ve mesaj kaydının eki güncellenir.
+   * Parçalar mesajdan önce gelirse ek, mesaj geldiğinde eklenir.
    */
   const applyIncomingFileChunk = useCallback(
     async (payload: any) => {
-      if (!supabase || !payload?.transferId || !payload?.messageId) return
+      const client = supabase
+      if (!client || !payload?.transferId || !payload?.messageId) return
       const transferId = String(payload.transferId)
       const total = Number(payload.total)
       const index = Number(payload.index)
-      if (!Number.isFinite(total) || total <= 0 || total > 1000) return
+      if (!Number.isFinite(total) || total <= 0 || total > 1200) return
       if (!Number.isInteger(index) || index < 0 || index >= total) return
 
       let transfer = incomingTransfersRef.current.get(transferId)
       if (!transfer) {
         // Bellek şişmesini önle: yarım kalan eski aktarımları at.
-        const cutoff = Date.now() - 5 * 60 * 1000
+        const cutoff = Date.now() - 30 * 60 * 1000
         incomingTransfersRef.current.forEach((item, key) => {
-          if (item.updatedAt < cutoff) incomingTransfersRef.current.delete(key)
+          if (item.updatedAt < cutoff) {
+            incomingTransfersRef.current.delete(key)
+            void deleteTransferChunks(key)
+          }
         })
         if (incomingTransfersRef.current.size > 24) return
         transfer = {
           messageId: String(payload.messageId),
           total,
           received: 0,
-          chunks: new Array(total),
           meta: {
             name: String(payload.meta?.name ?? 'file'),
             size: Number(payload.meta?.size ?? 0),
@@ -724,17 +737,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       if (transfer.total !== total) return
       transfer.updatedAt = Date.now()
-      if (transfer.chunks[index]) return
-      transfer.chunks[index] = String(payload.data ?? '')
+
+      // Parça bellekte saklanmaz; olduğu gibi diske (IndexedDB) yazılır.
+      try {
+        await storeTransferChunk(transferId, index, String(payload.data ?? ''))
+      } catch {
+        /* disk yazılamazsa aktarım tamamlanamaz */
+        return
+      }
       transfer.received += 1
       if (transfer.received < transfer.total) return
       incomingTransfersRef.current.delete(transferId)
 
       try {
-        const blob = new Blob(
-          transfer.chunks.map((chunk) => base64ToBytes(chunk ?? '')),
-          { type: transfer.meta.mime || 'application/octet-stream' },
-        )
+        const parts = await readAllTransferChunks(transferId, transfer.total)
+        if (parts.length !== transfer.total) {
+          void deleteTransferChunks(transferId)
+          return
+        }
+        const blob = new Blob(parts as BlobPart[], { type: transfer.meta.mime || 'application/octet-stream' })
+        void deleteTransferChunks(transferId)
         const safeName = transfer.meta.name.replace(/[^\w.\-]+/g, '_').slice(0, 120) || 'file'
         const path = `incoming/${transfer.messageId}/${safeName}`
         await storeIncomingMedia(path, blob)
@@ -744,7 +766,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           mime: transfer.meta.mime || 'application/octet-stream',
           url: path,
         }
-        const { data } = await supabase
+        const { data } = await client
           .from('messages')
           .update({ attachment })
           .eq('id', transfer.messageId)
@@ -752,6 +774,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
           .maybeSingle()
         if (!data?.id) pendingAttachmentsRef.current.set(transfer.messageId, attachment)
         scheduleRefresh()
+
+        // Android: medyayı türüne göre KAYTOM alt klasörüne otomatik kaydet.
+        if (Capacitor.isNativePlatform()) {
+          void saveMediaBlobToDevice(
+            blob,
+            transfer.meta.name,
+            transfer.meta.mime || 'application/octet-stream',
+            kaytomFolderFor(fileKind(transfer.meta.mime || '', transfer.meta.name), transfer.meta.name),
+          )
+        }
       } catch {
         /* bozuk aktarım sessizce atılır */
       }
@@ -863,6 +895,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       )
       seenRemoteMessagesRef.current.add(messageId)
       if (seenRemoteMessagesRef.current.size > 500) seenRemoteMessagesRef.current.clear()
+
+      // Android: inline (data URL) gelen küçük medyayı da türüne göre KAYTOM klasörüne kaydet.
+      if (Capacitor.isNativePlatform()) {
+        const inlineAttachment = (pendingAttachment ?? row.attachment) as Message['attachment'] | null | undefined
+        if (inlineAttachment?.url && inlineAttachment.url.startsWith('data:')) {
+          void (async () => {
+            try {
+              const response = await fetch(inlineAttachment.url)
+              const blob = await response.blob()
+              if (blob.size > 0 && blob.size <= MAX_INLINE_FILE_BYTES) {
+                void saveMediaBlobToDevice(
+                  blob,
+                  inlineAttachment.name,
+                  inlineAttachment.mime || blob.type || 'application/octet-stream',
+                  kaytomFolderFor(String(row.kind ?? ''), inlineAttachment.name),
+                )
+              }
+            } catch {
+              /* inline kayıt isteğe bağlıdır */
+            }
+          })()
+        }
+      }
 
       if (String(row.kind) === 'system' && typeof row.meta?.disappearing === 'number') {
         patchChatMeta(conversationId, { disappearing: Number(row.meta.disappearing) })
@@ -1526,11 +1581,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
             if (outgoingBlob.size <= INLINE_FILE_LIMIT_BYTES) {
               try {
                 const dataUrl = await readFileAsDataUrl(outgoingBlob)
-                if (dataUrl.length < 700_000) payloadAttachment = { ...attachment, url: dataUrl }
+                if (dataUrl.length < MAX_INLINE_FILE_BYTES) payloadAttachment = { ...attachment, url: dataUrl }
               } catch {
                 /* veri URL'si üretilemezse parçalı yola düşülür */
               }
             }
+            // Kesin sınır 1 GB; üzerindeki dosyalar gönderilmez. Bu sınırın altındaki
+            // her dosya `file_chunk` akışı ile (File.slice → 2 MB parçalar) taşınır.
             if (payloadAttachment === attachment && outgoingBlob.size <= MAX_TRANSFER_BYTES) {
               payloadAttachment = { ...attachment, url: '' }
               fileTotal = Math.ceil(outgoingBlob.size / FILE_CHUNK_BYTES)
@@ -1580,7 +1637,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ),
           )
           const resolvedPeers = tomkayTargets.length > 0 ? await lookupTomkayPeers(tomkayTargets).catch(() => []) : []
-          const tomkayIds = Array.from(new Set([...resolvedPeers.map((peer) => peer.id), ...tomkayTargets].filter(Boolean)))
+          // Kimlik telefon numarasından deterministik türetilir; sunucunun telefon
+          // eşleştirmesi eksik olsa bile aynı kimlik iki tarafta da hesaplanır.
+          // Bu yüzden gönderim hedeflerine türetilmiş kimlikler de eklenir; büyük
+          // dosyaların `file_chunk` parçaları telefon eşleştirmesine bağımlı kalmaz.
+          const derivedTargetIds = (
+            await Promise.all(
+              tomkayTargets.map((target) => {
+                const cleaned = String(target ?? '').replace(/\s/g, '')
+                const looksPhone = cleaned.startsWith('+') || /^\d{7,}$/.test(cleaned.replace(/[\s().-]/g, ''))
+                return looksPhone ? tomkayIdFor(target).catch(() => '') : Promise.resolve('')
+              }),
+            )
+          ).filter(Boolean)
+          const tomkayIds = Array.from(
+            new Set([...derivedTargetIds, ...resolvedPeers.map((peer) => peer.id), ...tomkayTargets].filter(Boolean)),
+          )
           if (tomkayIds.length > 0) {
             void sendTomkayPayload(tomkayIds, payload, {
               kind: 'message',
@@ -1611,53 +1683,72 @@ export function AppProvider({ children }: { children: ReactNode }) {
             window.setTimeout(publish, 5000)
           }
 
-          // 3) Büyük ek: alıcının okuyabileceği yolla parça parça aktarılır.
+          // 3) Büyük ek: alıcının okuyabileceği yolla parça parça akışlı gönderilir.
+          // Her parça `File.slice()` ile 2 MB alınır (dosyanın tamamı RAM'e alınmaz)
+          // ve parçalar arası kısa bir bekleme sunucu istek-saniye eşiğini aşmaz.
           if (outgoingBlob && fileTotal > 0 && attachment) {
             const transferId = message.id
             const meta = { name: attachment.name, size: attachment.size, mime: attachment.mime }
+            const sendOne = async (index: number, fileTotalForIndex: number, data: string): Promise<boolean> => {
+              const sent = await sendTomkayPayload(
+                tomkayIds,
+                { type: 'file_chunk', transferId, messageId: message.id, conversationId, index, total: fileTotalForIndex, meta, data },
+                { kind: 'message', conversationId, fromName: me.displayName },
+              )
+              // 0 dönerse alıcı/sunucu o an ulaşılabilir değildir; kalan parçaları
+              // boşuna kuyruğa atmak yerine akışı durdururuz (büyük dosyalar alıcı
+              // çevrimiçiyken aktarılmalıdır).
+              if (sent === 0) return false
+              if (FILE_CHUNK_DELAY_MS > 0) await new Promise((resolve) => window.setTimeout(resolve, FILE_CHUNK_DELAY_MS))
+              return true
+            }
             if (tomkayIds.length > 0) {
+              let failed = false
               for (let index = 0; index < fileTotal; index += 1) {
+                if (failed) break
                 const slice = outgoingBlob.slice(index * FILE_CHUNK_BYTES, (index + 1) * FILE_CHUNK_BYTES)
                 const data = bytesToBase64(new Uint8Array(await slice.arrayBuffer()))
-                await sendTomkayPayload(
-                  tomkayIds,
-                  { type: 'file_chunk', transferId, messageId: message.id, conversationId, index, total: fileTotal, meta, data },
-                  { kind: 'message', conversationId, fromName: me.displayName },
-                )
+                failed = !(await sendOne(index, fileTotal, data))
               }
             } else if (backendKind === 'local') {
               // Tomkay kimliği yoksa MQTT'nin 200 KB paket sınırına uygun parçala.
+              // 48 KB'lık parçalar yalnızca makul boyutlu dosyalar için kullanılır;
+              // büyük dosyalar Tomkay üzerinden gider (MQTT binlerce paketle
+              // broker'ı boğar).
               const mqttChunk = 48 * 1024
               const mqttTotal = Math.ceil(outgoingBlob.size / mqttChunk)
-              for (let index = 0; index < mqttTotal; index += 1) {
-                const slice = outgoingBlob.slice(index * mqttChunk, (index + 1) * mqttChunk)
-                const data = bytesToBase64(new Uint8Array(await slice.arrayBuffer()))
-                const chunkPayload = {
-                  type: 'file_chunk',
-                  transferId,
-                  messageId: message.id,
-                  conversationId,
-                  index,
-                  total: mqttTotal,
-                  meta,
-                  data,
+              if (mqttTotal <= 1500 && outgoingBlob.size <= 60 * 1024 * 1024) {
+                for (let index = 0; index < mqttTotal; index += 1) {
+                  const slice = outgoingBlob.slice(index * mqttChunk, (index + 1) * mqttChunk)
+                  const data = bytesToBase64(new Uint8Array(await slice.arrayBuffer()))
+                  const chunkPayload = {
+                    type: 'file_chunk',
+                    transferId,
+                    messageId: message.id,
+                    conversationId,
+                    index,
+                    total: mqttTotal,
+                    meta,
+                    data,
+                  }
+                  targets.forEach((item) => {
+                    if (!item.phone) return
+                    void sendInternetSignal(
+                      item.userId,
+                      {
+                        id: `${message.id}:${index}`,
+                        call_id: '',
+                        sender_id: me.id,
+                        receiver_id: item.userId,
+                        kind: 'chat_file_chunk',
+                        payload: chunkPayload,
+                        created_at: message.createdAt,
+                      },
+                      item.phone,
+                    )
+                  })
+                  if (FILE_CHUNK_DELAY_MS > 0) await new Promise((resolve) => window.setTimeout(resolve, FILE_CHUNK_DELAY_MS))
                 }
-                targets.forEach((item) => {
-                  if (!item.phone) return
-                  void sendInternetSignal(
-                    item.userId,
-                    {
-                      id: `${message.id}:${index}`,
-                      call_id: '',
-                      sender_id: me.id,
-                      receiver_id: item.userId,
-                      kind: 'chat_file_chunk',
-                      payload: chunkPayload,
-                      created_at: message.createdAt,
-                    },
-                    item.phone,
-                  )
-                })
               }
             }
           }

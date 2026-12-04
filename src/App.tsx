@@ -5,6 +5,7 @@ import { Capacitor } from '@capacitor/core'
 import { Lock } from 'lucide-react'
 import { getStoredLanguage } from './i18n'
 import { useApp } from './lib/AppContext'
+import { runBackHandlers } from './lib/backButton'
 import { OWNER_EMAIL } from './lib/localBackend'
 import { getOwnPhone } from './lib/ownPhone'
 import { backendKind } from './lib/supabase'
@@ -145,6 +146,75 @@ export default function App() {
       void handle.then((listener) => listener.remove())
     }
   }, [handleLink])
+
+  // Android sistem geri tuşu: açık katman > sohbet > sekme sırasında geri gider;
+  // yalnızca gerçek ana ekrandayken uygulama arka plana alınır.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    const handle = CapacitorApp.addListener('backButton', () => {
+      if (runBackHandlers()) return
+      if (newChatOpen) {
+        setNewChatOpen(false)
+        return
+      }
+      if (newGroupOpen) {
+        setNewGroupOpen(false)
+        return
+      }
+      if (editing) {
+        setEditing(null)
+        return
+      }
+      if (unlockOpen) {
+        setUnlockOpen(false)
+        return
+      }
+      if (settingsOpen) {
+        setSettingsOpen(false)
+        return
+      }
+      if (qrOpen) {
+        setQrOpen(false)
+        return
+      }
+      if (adminOpen) {
+        setAdminOpen(false)
+        return
+      }
+      if (contactsSection) {
+        setContactsSection(false)
+        return
+      }
+      if (activeId) {
+        setActiveId(null)
+        return
+      }
+      if (tab !== 'chats') {
+        setTab('chats')
+        return
+      }
+      // Gerçek ana ekran: uygulamadan çıkmak yerine arka plana al.
+      void CapacitorApp.minimizeApp().catch(() => undefined)
+    })
+    return () => {
+      void handle.then((listener) => listener.remove())
+    }
+  }, [
+    newChatOpen,
+    newGroupOpen,
+    editing,
+    unlockOpen,
+    settingsOpen,
+    qrOpen,
+    adminOpen,
+    contactsSection,
+    activeId,
+    tab,
+    setActiveId,
+    setContactsSection,
+    setEditing,
+    setTab,
+  ])
 
   const active = conversations.find((conversation) => conversation.id === activeId)
   const activeLocked = Boolean(active && chatMeta[active.id]?.locked && !chatsUnlocked && kxPrefs.account.chatLockSecretSet)
