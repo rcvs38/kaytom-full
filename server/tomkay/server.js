@@ -31,9 +31,17 @@ function normalizePhoneNumber(phone) {
   digits = digits.replace(/\+\+/g, '+');
   return digits;
 }
+// Gercek telefon numarasi mi? Hex Tomkay ID'leri (21-24 kartkter, a-f harfleri
+// icerir) telefonla karistirilamaz; aksi halde 'send'/'call-start' hedefi
+// findUserIdByPhone ile boyle ve 'no_user' doner.
+function looksLikePhone(value) {
+  if (typeof value !== 'string' || !value) return false;
+  if (value.includes('+')) return /^\+[0-9][0-9\s().-]{5,19}$/.test(value);
+  return /^[0-9\s().-]{7,19}$/.test(value) && !/[a-fA-F]/.test(value);
+}
 // /health yanitinda gorunur: Render'daki canli sunucunun hangi surumu
 // calistirdigini tek istekle dogrulamak icin artirilir.
-const RELAY_VERSION = '2026-12-04.2';
+const RELAY_VERSION = '2026-12-04.3';
 const PROTOCOL = 1;
 const STARTED_AT = Date.now();
 
@@ -187,7 +195,7 @@ function start(port, dbFile) {
         let lookupId = m.id;
         
         // Eğer telefon numarası formatındaysa, ID'ye çevir
-        if (typeof m.id === 'string' && (m.id.includes('+') || /^[0-9]{7,}$/.test(m.id.replace(/\D/g, '')))) {
+        if (looksLikePhone(m.id)) {
           const foundId = findUserIdByPhone(m.id);
           if (foundId) {
             lookupId = foundId;
@@ -227,7 +235,7 @@ function start(port, dbFile) {
         for (const raw of rawIds) {
           if (typeof raw !== 'string' || !raw) continue;
           let id = raw;
-          if (raw.includes('+') || /^[0-9]{7,}$/.test(raw.replace(/\D/g, ''))) {
+          if (looksLikePhone(raw)) {
             id = findUserIdByPhone(raw) || raw;
           }
           if (db.users[id]) addUser(id, raw);
@@ -289,7 +297,7 @@ function start(port, dbFile) {
         let receiverId = m.to;
         
         // Eğer telefon numarası formatındaysa, ID'ye çevir
-        if (typeof m.to === 'string' && (m.to.includes('+') || /^[0-9]{7,}$/.test(m.to.replace(/\D/g, '')))) {
+        if (looksLikePhone(m.to)) {
           receiverId = findUserIdByPhone(m.to);
           if (!receiverId) {
             console.log('[tomkay] User not found for phone: ' + m.to);
@@ -379,7 +387,7 @@ function start(port, dbFile) {
         let receiverId = m.to;
         
         // Eğer telefon numarası formatındaysa, ID'ye çevir
-        if (typeof m.to === 'string' && (m.to.includes('+') || /^[0-9]{7,}$/.test(m.to.replace(/\D/g, '')))) {
+        if (looksLikePhone(m.to)) {
           receiverId = findUserIdByPhone(m.to);
           if (!receiverId) {
             console.log('[tomkay] Call target not found for phone: ' + m.to);
