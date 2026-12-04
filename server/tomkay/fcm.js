@@ -71,33 +71,63 @@ async function getAccessToken() {
 
 function cleanHint(hint) {
   if (!hint || typeof hint !== 'object') return null;
-  const kind = hint.kind === 'call' || hint.kind === 'message' ? hint.kind : '';
+  
+  // Hint formatını belirle: 'call' veya 'message'
+  const kind = hint.type === 'call' || hint.kind === 'call' ? 'call' : 
+               hint.type === 'message' || hint.kind === 'message' ? 'message' : '';
   if (!kind) return null;
+  
   const text = (value, max) => typeof value === 'string' ? value.slice(0, max) : '';
   const data = {
     type: kind === 'call' ? 'kaytom-call' : 'kaytom-message',
     kind,
-    callId: text(hint.callId, 80),
-    conversationId: text(hint.conversationId, 80),
-    callKind: hint.callKind === 'video' ? 'video' : 'audio',
-    fromName: text(hint.fromName, 80),
     ts: String(Date.now()),
   };
+  
+  // Ortak alanlar
+  if (hint.from) data.from = text(hint.from, 80);
+  if (hint.title) data.title = text(hint.title, 80);
+  if (hint.body) data.body = text(hint.body, 160);
+  if (hint.priority) data.priority = text(hint.priority, 10);
+  
+  // Call-specific alanlar
+  if (kind === 'call') {
+    data.callId = text(hint.callId || hint.data?.callId, 80);
+    data.callType = hint.callType === 'video' || hint.data?.callType === 'video' ? 'video' : 'audio';
+    data.fullScreenIntent = hint.fullScreenIntent || hint.data?.fullScreenIntent || 'true';
+    data.sdp = hint.sdp || hint.data?.sdp || '';
+  }
+  
+  // Message-specific alanlar
+  if (kind === 'message') {
+    data.mid = text(hint.mid || hint.data?.mid, 80);
+  }
+  
+  // Ortak data alanları
+  if (hint.data && typeof hint.data === 'object') {
+    for (const [key, value] of Object.entries(hint.data)) {
+      if (typeof value === 'string' && value.length < 100) {
+        data[key] = value;
+      }
+    }
+  }
+  
   // KAYTOM_PUBLIC_TOMKAY_URL boşsa, istemcinin varsayılan röle adresini kullan.
   // Böylece tek bir wss:// adresi hem uygulamaya hem FCM uyandırma sinyaline gider.
   const configured = text(process.env.KAYTOM_PUBLIC_TOMKAY_URL || process.env.VITE_TOMKAY_RELAY_URL, 200).replace(/\/$/, '');
   const publicUrl = configured.replace(/^https:\/\//, 'wss://');
   if (/^wss:\/\//.test(publicUrl)) data.serverUrl = publicUrl;
+  
   return data;
 }
 
 async function sendOne(token, data) {
   const auth = await getAccessToken();
+  
+  // Mesaj yapısını oluştur
   const message = {
     token,
     data,
-    // Veri-only mesaj: uygulama kapalıyken de onMessageReceived çalışır ve
-    // tam ekran arama bildirimini native servisimiz gösterir.
     android: {
       priority: 'HIGH',
       ttl: '60s',
@@ -107,6 +137,56 @@ async function sendOne(token, data) {
       headers: { 'apns-priority': '10' },
     },
   };
+  
+  // Arama için özel Android notification konfigürasyonu
+  if (data.kind === 'call' && data.fullScreenIntent === 'true') {
+    message.android = {
+      ...message.android,
+      notification: {
+        title: data.title || 'Incoming Call',
+        body: data.body || 'Call from ' + (data.from || 'someone'),
+        channelId: 'kaytom_call_channel',
+        sound: 'default',
+        priority: 'high',
+        vibrateTimingsMillis: [0, 300, 200, 300, 200, 300],
+        fullScreenIntent: true,
+        actions: [
+          {
+            title: 'Accept',
+            action: 'ACCEPT_CALL'
+          },
+          {
+            title: 'Decline',
+            action: 'DECLINE_CALL'
+          }
+        ]
+      }
+    };
+    
+    // iOS için de call notification
+    message.apns.payload.aps = {
+      alert: {
+        title: data.title || 'Incoming Call',
+        body: data.body || 'Call from ' + (data.from || 'someone'),
+      },
+      sound: 'default',
+      'mutable-content': 1,
+      category: 'CALL_CATEGORY'
+    };
+  } else if (data.kind === 'message') {
+    // Mesaj için standart notification
+    message.android = {
+      ...message.android,
+      notification: {
+        title: data.title || 'New Message',
+        body: data.body || 'You have a new message',
+        channelId: 'kaytom_message_channel',
+        sound: 'default',
+        priority: 'default',
+      }
+    };
+  }
+  
   const response = await fetch(
     `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,
     {

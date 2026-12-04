@@ -925,16 +925,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const connectTomkay = useCallback(async () => {
     const phone = ownPhone()
-    if (!phone) return false
+    console.log('[tomkay-debug] connectTomkay called, phone:', phone)
+    if (!phone) {
+      console.warn('[tomkay-debug] No phone number, cannot start Tomkay')
+      return false
+    }
     // Bağlı (yardımcı) cihaz, birincil cihazla aynı numarayı paylaşır; Tomkay kimliği
     // numaradan türediği için ikinci bir anahtar kaydı birincil cihazı düşürürdü.
-    if (isCompanionMode()) return false
+    if (isCompanionMode()) {
+      console.log('[tomkay-debug] Companion mode, skipping Tomkay')
+      return false
+    }
     // Her durumda tomkay'ı başlat (hem local hem supabase backend'lerinde)
     // Çoklu cihaz mesajlaşması için tomkay gerekli
+    console.log('[tomkay-debug] Starting Tomkay with phone:', phone)
     const started = await startTomkay(phone, {
-      onReady: (tomkayIdentity) => setTomkayIdentityId(tomkayIdentity.id),
-      onMessage: (incoming) => void handleTomkayIncoming(incoming),
+      onReady: (tomkayIdentity) => {
+        console.log('[tomkay-debug] Tomkay READY, identity:', tomkayIdentity.id)
+        setTomkayIdentityId(tomkayIdentity.id)
+      },
+      onMessage: (incoming) => {
+        console.log('[tomkay-debug] Tomkay message received:', incoming)
+        void handleTomkayIncoming(incoming)
+      },
       onPresence: (list) => {
+        console.log('[tomkay-debug] Tomkay presence update:', list)
         const mapped = list
           .map((item) => ({ id: tomkayIdToUserRef.current.get(item.id) ?? '', online: item.online }))
           .filter((item) => item.id.length > 0)

@@ -10,14 +10,35 @@ const ED_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 const MAX_ENV = 3 * 1024 * 1024, MAX_QUEUE = 2000, TTL = 30 * 24 * 3600 * 1000;
 const validId = s => typeof s === 'string' && /^[a-z0-9_.-]{3,64}$/.test(s);
 const validKey = s => typeof s === 'string' && Buffer.from(s, 'base64').length === 32;
+
+// Telefon numarası normalizasyonu
+function normalizePhoneNumber(phone) {
+  if (typeof phone !== 'string') return null;
+  // Remove all non-digit characters
+  let digits = phone.replace(/\D/g, '');
+  // Remove leading 00 and replace with +
+  if (digits.startsWith('00')) {
+    digits = '+' + digits.substring(2);
+  } else if (!digits.startsWith('+')) {
+    // Assume Germany if no country code
+    digits = '+49' + digits;
+  }
+  // Ensure + prefix
+  if (!digits.startsWith('+')) {
+    digits = '+' + digits;
+  }
+  // Remove any double plus
+  digits = digits.replace(/\+\+/g, '+');
+  return digits;
+}
 // /health yanitinda gorunur: Render'daki canli sunucunun hangi surumu
 // calistirdigini tek istekle dogrulamak icin artirilir.
-const RELAY_VERSION = '2026-11-30.2';
+const RELAY_VERSION = '2026-12-04.1';
 const PROTOCOL = 1;
 const STARTED_AT = Date.now();
 
 function start(port, dbFile) {
-  let db = { users: {}, queue: {}, fcm: {} };
+  let db = { users: {}, queue: {}, fcm: {}, phoneToId: {} };
   try { db = JSON.parse(fs.readFileSync(dbFile, 'utf8')); } catch {}
   db.fcm ||= {};
   for (const k of Object.keys(db.queue)) db.queue[k] = db.queue[k].filter(m => Date.now() - m.ts < TTL);
@@ -28,6 +49,31 @@ function start(port, dbFile) {
   const online = new Map(), watchers = new Map();
   const send = (ws, o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
   const notify = (id, on) => { for (const w of watchers.get(id) || []) send(w, { t: 'presence', list: [{ id, online: on }] }); };
+  
+  // Telefon numarasından ID bulma
+  const findUserIdByPhone = (phone) => {
+    // Önce normalize edilmiş versiyonu dene
+    const normalized = normalizePhoneNumber(phone);
+    if (normalized && db.phoneToId[normalized]) {
+      return db.phoneToId[normalized];
+    }
+    // Diğer varyasyonları dene
+    const variations = [
+      phone,
+      phone.replace(/^00/, '+'),
+      phone.replace(/^0/, '+49'),
+      phone.startsWith('+') ? phone.replace('+', '00') : null,
+      phone.startsWith('+49') ? phone.replace('+49', '0') : null,
+      phone.startsWith('+49') ? phone.replace('+49', '') : null,
+    ].filter(v => v && v.length >= 7);
+    
+    for (const variation of variations) {
+      if (db.phoneToId[variation]) {
+        return db.phoneToId[variation];
+      }
+    }
+    return null;
+  };
   const verify = (edPub, nonce, sig) => {
     try {
       const key = crypto.createPublicKey({ key: Buffer.concat([ED_SPKI, Buffer.from(edPub, 'base64')]), format: 'der', type: 'spki' });
@@ -137,8 +183,30 @@ function start(port, dbFile) {
       if (!ws.id) return err('not_authenticated');
 
       if (m.t === 'lookup') {
-        const u = db.users[m.id];
-        return send(ws, { t: 'user', id: m.id, edPub: u?.edPub, xPub: u?.xPub, phone: u?.phone, r: m.r });
+        // 'id' alanı ID veya telefon numarası olabilir
+        let lookupId = m.id;
+        
+        // Eğer telefon numarası formatındaysa, ID'ye çevir
+        if (typeof m.id === 'string' && (m.id.includes('+') || /^[0-9]{7,}$/.test(m.id.replace(/\D/g, '')))) {
+          const foundId = findUserIdByPhone(m.id);
+          if (foundId) {
+            lookupId = foundId;
+          } else {
+            // Kullanıcı bulunamadı
+            return send(ws, { t: 'user', id: m.id, error: 'not_found', r: m.r });
+          }
+        }
+        
+        const u = db.users[lookupId];
+        return send(ws, { 
+          t: 'user', 
+          id: lookupId, 
+          edPub: u?.edPub, 
+          xPub: u?.xPub, 
+          phone: u?.phone, 
+          originalLookup: m.id !== lookupId ? m.id : undefined,
+          r: m.r 
+        });
       }
       if (m.t === 'lookupMany' && Array.isArray(m.ids)) {
         const users = m.ids.slice(0, 500).filter(i => db.users[i]).map(i => ({ 
@@ -161,33 +229,191 @@ function start(port, dbFile) {
         return send(ws, { t: 'fcm_registered', r: m.r });
       }
       if (m.t === 'phone-register') {
-        // Telefon numarasını kaydet - sadece log'lama amaçlı
+        // Telefon numarasını kaydet ve eşleştirme tablosuna ekle
         if (typeof m.phone === 'string' && m.phone.length >= 7 && m.phone.length <= 20) {
           console.log('[tomkay] phone-register id=' + ws.id + ' phone=' + m.phone);
-          // Telefon numarasını user verisine ekle (isteğe bağlı)
-          const user = db.users[ws.id];
-          if (user) {
-            user.phone = m.phone;
+          // Telefon numarasını normalize et
+          const normalized = normalizePhoneNumber(m.phone);
+          if (normalized) {
+            // Telefon numarasını user verisine ekle
+            const user = db.users[ws.id];
+            if (user) {
+              user.phone = normalized;
+              dirty = true;
+            }
+            // Telefon -> ID eşleşmesini kaydet (farklı formatlar için)
+            const phoneVariations = [
+              normalized,
+              normalized.replace('+', '00'),
+              normalized.replace('+', ''),
+              normalized.replace('+49', '0'),
+              normalized.replace('+49', ''),
+              normalized.startsWith('+49') ? normalized.replace('+49', '015') : null,
+              normalized.startsWith('+49') ? normalized.replace('+49', '0049') : null,
+            ].filter(v => v && v.length >= 7);
+            
+            for (const phoneVar of phoneVariations) {
+              db.phoneToId[phoneVar] = ws.id;
+            }
             dirty = true;
+            
+            console.log('[tomkay] phone mapping added: ' + normalized + ' -> ' + ws.id);
+            return send(ws, { t: 'phone-registered', phone: normalized, r: m.r });
           }
-          return send(ws, { t: 'phone-registered', phone: m.phone, r: m.r });
         }
         return err('bad_request');
       }
       if (m.t === 'send') {
-        if (!db.users[m.to]) return err('no_user');
+        // 'to' alanı ID veya telefon numarası olabilir
+        let receiverId = m.to;
+        
+        // Eğer telefon numarası formatındaysa, ID'ye çevir
+        if (typeof m.to === 'string' && (m.to.includes('+') || /^[0-9]{7,}$/.test(m.to.replace(/\D/g, '')))) {
+          receiverId = findUserIdByPhone(m.to);
+          if (!receiverId) {
+            console.log('[tomkay] User not found for phone: ' + m.to);
+            return err('no_user');
+          }
+        }
+        
+        if (!db.users[receiverId]) return err('no_user');
         if (!m.env || JSON.stringify(m.env).length > MAX_ENV) return err('too_large');
-        const q = (db.queue[m.to] ||= []);
+        
+        const q = (db.queue[receiverId] ||= []);
         if (q.length >= MAX_QUEUE) return err('queue_full');
-        const it = { mid: crypto.randomBytes(12).toString('hex'), from: ws.id, env: m.env, ts: Date.now() };
-        q.push(it); dirty = true;
-        const peer = online.get(m.to); if (peer) send(peer, { t: 'msg', ...it });
-        if (m.hint) void fcm.push([db.fcm[m.to]], m.hint, ws.id);
-        return send(ws, { t: 'sent', mid: it.mid, delivered: !!peer, r: m.r });
+        
+        const it = { 
+          mid: crypto.randomBytes(12).toString('hex'), 
+          from: ws.id, 
+          env: m.env, 
+          ts: Date.now(),
+          originalTo: m.to !== receiverId ? m.to : undefined // Orijinal telefon numarasını sakla
+        };
+        
+        q.push(it); 
+        dirty = true;
+        
+        const peer = online.get(receiverId); 
+        if (peer) {
+          // Alıcı çevrimiçi, doğrudan gönder
+          send(peer, { t: 'msg', ...it });
+          console.log('[tomkay] Message delivered instantly to online user: ' + receiverId);
+        }
+
+        // Çevrimdışıysa veya çağrı sinyaliyse FCM push gönder.
+        // İstemci şifreli zarfla birlikte hint gönderir; sunucu içeriği okuyamaz,
+        // sadece uyandırma/çağrı bildirimi için hint'i kullanır.
+        const fcmToken = db.fcm[receiverId];
+        if (fcmToken) {
+          const hintIn = (m.hint && typeof m.hint === 'object') ? m.hint : {};
+          const isCall = hintIn.kind === 'call' || hintIn.type === 'call';
+          const hint = isCall ? {
+            type: 'call',
+            kind: 'call',
+            from: ws.id,
+            priority: 'high',
+            title: hintIn.fromName ? 'Incoming call from ' + String(hintIn.fromName).slice(0, 40) : 'Incoming Call',
+            body: hintIn.callKind === 'video' ? 'Incoming video call' : 'Incoming voice call',
+            callId: String(hintIn.callId || it.mid).slice(0, 80),
+            callType: hintIn.callKind === 'video' ? 'video' : 'audio',
+            fullScreenIntent: true,
+            data: {
+              callId: String(hintIn.callId || it.mid).slice(0, 80),
+              from: ws.id,
+              callType: hintIn.callKind === 'video' ? 'video' : 'audio',
+              fullScreenIntent: 'true',
+              conversationId: String(hintIn.conversationId || '').slice(0, 80),
+            },
+          } : {
+            type: 'message',
+            kind: 'message',
+            from: ws.id,
+            priority: 'high',
+            title: hintIn.fromName ? String(hintIn.fromName).slice(0, 40) : 'New Message',
+            body: 'You have a new message',
+            data: { mid: it.mid, from: ws.id, conversationId: String(hintIn.conversationId || '').slice(0, 80) },
+          };
+          void fcm.push([fcmToken], hint, ws.id);
+          console.log('[tomkay] FCM push sent to: ' + receiverId + ' kind=' + (isCall ? 'call' : 'message') + ' online=' + !!peer);
+        } else if (!peer) {
+          console.log('[tomkay] No FCM token for offline user: ' + receiverId);
+        }
+        
+        return send(ws, { 
+          t: 'sent', 
+          mid: it.mid, 
+          delivered: !!peer, 
+          queued: !peer,
+          receiverId: receiverId,
+          r: m.r 
+        });
       }
       if (m.t === 'ack') {
         const q = db.queue[ws.id] || []; const i = q.findIndex(x => x.mid === m.mid);
         if (i >= 0) { const [it] = q.splice(i, 1); dirty = true; const s = online.get(it.from); if (s) send(s, { t: 'delivered', mid: it.mid, to: ws.id }); }
+      }
+      
+      if (m.t === 'call-start') {
+        // Arama başlatma sinyali
+        let receiverId = m.to;
+        
+        // Eğer telefon numarası formatındaysa, ID'ye çevir
+        if (typeof m.to === 'string' && (m.to.includes('+') || /^[0-9]{7,}$/.test(m.to.replace(/\D/g, '')))) {
+          receiverId = findUserIdByPhone(m.to);
+          if (!receiverId) {
+            console.log('[tomkay] Call target not found for phone: ' + m.to);
+            return err('no_user');
+          }
+        }
+        
+        if (!db.users[receiverId]) return err('no_user');
+        
+        const callId = crypto.randomBytes(12).toString('hex');
+        const callData = {
+          callId,
+          from: ws.id,
+          to: receiverId,
+          type: m.callType || 'audio', // 'audio' veya 'video'
+          sdp: m.sdp,
+          ts: Date.now()
+        };
+        
+        const peer = online.get(receiverId);
+        if (peer) {
+          // Alıcı çevrimiçi, doğrudan arama sinyali gönder
+          send(peer, { t: 'call-incoming', ...callData });
+          console.log('[tomkay] Call signal sent to online user: ' + receiverId + ' type: ' + callData.type);
+        }
+        
+        // Her durumda FCM push gönder (yüksek öncelikli, full screen intent)
+        const fcmToken = db.fcm[receiverId];
+        if (fcmToken) {
+          const hint = {
+            type: 'call',
+            from: ws.id,
+            priority: 'high',
+            title: 'Incoming ' + (callData.type === 'video' ? 'Video' : 'Voice') + ' Call',
+            body: 'Call from ' + ws.id.substring(0, 8) + '...',
+            data: { 
+              callId, 
+              from: ws.id, 
+              callType: callData.type,
+              sdp: callData.sdp,
+              fullScreenIntent: true,
+              timestamp: Date.now()
+            }
+          };
+          void fcm.push([fcmToken], hint, ws.id);
+          console.log('[tomkay] FCM call push sent to: ' + receiverId);
+        }
+        
+        return send(ws, { 
+          t: 'call-started', 
+          callId, 
+          delivered: !!peer,
+          receiverId,
+          r: m.r 
+        });
       }
     });
     ws.on('close', (code, reason) => {
