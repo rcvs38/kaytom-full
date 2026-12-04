@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, Download, Rocket, XCircle } from 'lucide-r
 import {
   dismissPendingUpdate,
   installUpdate,
+  markUpdateSeen,
   onUpdateProgress,
   subscribeUpdateDialogs,
   type AppUpdateInfo,
@@ -39,6 +40,9 @@ export function UpdateDialog() {
 
   const startNow = async () => {
     if (!update || stage === 'downloading') return
+    // Güncelleme başlatıldı: bu sürüm "görüldü" işaretlenir; kurulum askıda kalırsa
+    // aynı sürüm tekrar kaşıtmaz (zorunlu güncellemeler yine de yeniden çıkar).
+    markUpdateSeen(update)
     setStage('downloading')
     setReceived(0)
     setTotal(0)
