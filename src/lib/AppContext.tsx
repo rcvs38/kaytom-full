@@ -79,6 +79,7 @@ import {
   phoneMatches,
 } from './contacts'
 import { getOwnPhone, setOwnPhone } from './ownPhone'
+import { isAppOwnerPhone } from './adminApi'
 import { canonicalPhone, dialCodeFromPhone, phoneDigits, toE164 } from './phone'
 import { getCurrentLocation, watchLocation, type LocationWatchHandle } from './location'
 import { CONTACTS_PERMISSION_EVENT } from './permissions'
@@ -491,6 +492,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       await client.auth.signOut()
       patch({ me: null, users: [], directory: [], conversations: [], messages: [], unread: {}, contacts: [], connection: 'connected' })
       return
+    }
+    // Uygulama Sahibi numarası girilip kaydedildiyse rol 'user' kalsa bile admin
+    // yetkisi otomatik açılır ve profile rolü kalıcı olarak 'admin'e yükseltilir.
+    if ((isAppOwnerPhone(me.phone) || isAppOwnerPhone(getOwnPhone())) && me.role !== 'admin') {
+      me.role = 'admin'
+      await client.from('profiles').update({ role: 'admin' }).eq('id', authUser.id)
+      if (profileRow && 'role' in profileRow) profileRow.role = 'admin'
     }
     await client.from('profiles').update({ is_online: true, last_seen: new Date().toISOString() }).eq('id', authUser.id)
 
@@ -2806,7 +2814,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [patch],
   )
 
-  const isAdmin = state.me?.role === 'admin'
+  // Rol 'user' kalsa bile Uygulama Sahibi numarasıyla girişte otomatik admin yetkisi.
+  const isAdmin = state.me?.role === 'admin' || isAppOwnerPhone(getOwnPhone()) || isAppOwnerPhone(state.me?.phone)
 
   /** Aynı ağdaki diğer KAYTOM cihazlarından gelen profilleri yerel listeye ekler. */
   const mergeRemoteUsers = useCallback((peers: RelayPeer[]) => {

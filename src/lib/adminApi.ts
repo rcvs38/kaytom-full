@@ -5,7 +5,7 @@
  */
 import { updateApiBase } from './appUpdate'
 import { getOwnPhone } from './ownPhone'
-import { phoneDigits } from './phone'
+import { phoneDigits, toE164 } from './phone'
 
 export const ADMIN_PIN_KEY = 'kaytom_admin_pin_v1'
 /** Uygulama Sahibi varsayılan numarası (sunucudaki OWNER_PHONE ile aynı olmalı). */
@@ -71,11 +71,17 @@ export function clearStoredAdminPin(): void {
   }
 }
 
-/** Cihaz sahibi numarasının Uygulama Sahibi numarası olup olmadığı. */
+/** Cihaz sahibi numarasının Uygulama Sahibi numarası olup olmadığı.
+ *  `+4917682235965`, `017682235965`, `17682235965` ve `4917682235965` dahil tüm
+ *  ulusal/uluslararası yazımlar E.164 (+49...) biçimine normalize edilip karşılaştırılır. */
 export function isAppOwnerPhone(phone: string | undefined): boolean {
   if (!phone) return false
-  const digits = phoneDigits(phone)
-  return Boolean(digits && digits.length >= 7 && digits === phoneDigits(APP_OWNER_PHONE))
+  try {
+    const digits = phoneDigits(toE164(phone, '+49'))
+    return Boolean(digits && digits.length >= 11 && digits === phoneDigits(APP_OWNER_PHONE))
+  } catch {
+    return false
+  }
 }
 
 /** Mevcut oturumdaki sahibin (getOwnPhone veya girilen) owner olup olmadığı. */
