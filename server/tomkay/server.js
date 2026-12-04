@@ -208,15 +208,36 @@ function start(port, dbFile) {
           r: m.r 
         });
       }
-      if (m.t === 'lookupMany' && Array.isArray(m.ids)) {
-        const users = m.ids.slice(0, 500).filter(i => db.users[i]).map(i => ({ 
-          id: i, 
-          edPub: db.users[i].edPub, 
-          xPub: db.users[i].xPub, 
-          phone: db.users[i].phone,
-          online: online.has(i) 
-        }));
-        return send(ws, { t: 'users', users, r: m.r });
+      if (m.t === 'lookupMany' && (Array.isArray(m.ids) || Array.isArray(m.phones))) {
+        const rawIds = Array.isArray(m.ids) ? m.ids.slice(0, 500) : [];
+        const rawPhones = Array.isArray(m.phones) ? m.phones.slice(0, 500) : [];
+        const resolved = new Map();
+        const addUser = (id, original) => {
+          const u = db.users[id];
+          if (!u || resolved.has(id)) return;
+          resolved.set(id, {
+            id,
+            edPub: u.edPub,
+            xPub: u.xPub,
+            phone: u.phone,
+            online: online.has(id),
+            ...(original && original !== id ? { originalLookup: original } : {}),
+          });
+        };
+        for (const raw of rawIds) {
+          if (typeof raw !== 'string' || !raw) continue;
+          let id = raw;
+          if (raw.includes('+') || /^[0-9]{7,}$/.test(raw.replace(/\D/g, ''))) {
+            id = findUserIdByPhone(raw) || raw;
+          }
+          if (db.users[id]) addUser(id, raw);
+        }
+        for (const raw of rawPhones) {
+          if (typeof raw !== 'string' || !raw) continue;
+          const id = findUserIdByPhone(raw);
+          if (id) addUser(id, raw);
+        }
+        return send(ws, { t: 'users', users: [...resolved.values()], r: m.r });
       }
       if (m.t === 'watch' && Array.isArray(m.ids)) {
         const ids = m.ids.slice(0, 500);

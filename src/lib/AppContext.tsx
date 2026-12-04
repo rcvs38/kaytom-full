@@ -75,7 +75,7 @@ import {
   phoneMatches,
 } from './contacts'
 import { getOwnPhone, setOwnPhone } from './ownPhone'
-import { dialCodeFromPhone, phoneDigits, toE164 } from './phone'
+import { canonicalPhone, dialCodeFromPhone, phoneDigits, toE164 } from './phone'
 import { getCurrentLocation, watchLocation, type LocationWatchHandle } from './location'
 import { CONTACTS_PERMISSION_EVENT } from './permissions'
 import type {
@@ -1567,16 +1567,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
             },
           }
 
-          // 1) Tomkay şifreli zarf rölesi (çevrimdışı alıcı için FCM ipucuyla).
-          const tomkayIds = Array.from(
+          // 1) Tomkay şifreli zarf rölesi: telefon varsa önce sunucudan gerçek Tomkay kimliğini çöz.
+          const tomkayTargets = Array.from(
             new Set(
-              (
-                await Promise.all(
-                  targets.filter((item) => item.phone).map((item) => tomkayIdFor(item.phone).catch(() => '')),
-                )
-              ).filter(Boolean),
+              targets
+                .map((item) => canonicalPhone(item.phone) || item.phone || item.userId)
+                .filter((id): id is string => Boolean(id)),
             ),
           )
+          const resolvedPeers = tomkayTargets.length > 0 ? await lookupTomkayPeers(tomkayTargets).catch(() => []) : []
+          const tomkayIds = Array.from(new Set([...resolvedPeers.map((peer) => peer.id), ...tomkayTargets].filter(Boolean)))
           if (tomkayIds.length > 0) {
             void sendTomkayPayload(tomkayIds, payload, {
               kind: 'message',

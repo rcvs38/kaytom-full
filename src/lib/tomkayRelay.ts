@@ -786,27 +786,12 @@ function normalizeTomkayTarget(value: string): string {
 export async function lookupTomkayPeer(idOrPhone: string): Promise<TomkayPeer | null> {
   const lookup = normalizeTomkayTarget(idOrPhone)
   if (!lookup) return null
-  // İlk önce cache'i kontrol et
   const cached = peers.get(lookup) ?? peers.get(idOrPhone)
   if (cached) return cached
-  
   const response = await request({ t: 'lookup', id: lookup })
   if (response?.t === 'error' || !response?.xPub) return null
-  
-  // Server bize gerçek ID'yi dönebilir (eğer telefon numarası gönderdiysek)
-  const actualId = String(response.id)
-  const peer: TomkayPeer = { 
-    id: actualId, 
-    edPub: String(response.edPub), 
-    xPub: String(response.xPub),
-    phone: response.phone ? String(response.phone) : undefined,
-  }
-  peers.set(actualId, peer)
-  
-  // Orijinal lookup değerini de cache'le (telefon numarası ise)
-  if (actualId !== lookup) peers.set(lookup, peer)
-  if (actualId !== idOrPhone) peers.set(idOrPhone, peer)
-  
+  const peer = cacheTomkayPeer({ ...(response as object), originalLookup: idOrPhone !== lookup ? idOrPhone : undefined })
+  if (peer && idOrPhone !== lookup) peers.set(idOrPhone, peer)
   return peer
 }
 
@@ -819,22 +804,36 @@ export async function registerPhoneNumber(phone: string, deviceId: string): Prom
   }
 }
 
+function cacheTomkayPeer(raw: Partial<TomkayPeer> & { id?: unknown; edPub?: unknown; xPub?: unknown; phone?: unknown; originalLookup?: unknown }): TomkayPeer | null {
+  if (!raw?.id || !raw.xPub || !raw.edPub) return null
+  const peer: TomkayPeer = {
+    id: String(raw.id),
+    edPub: String(raw.edPub),
+    xPub: String(raw.xPub),
+    phone: raw.phone ? String(raw.phone) : undefined,
+  }
+  peers.set(peer.id, peer)
+  if (peer.phone) peers.set(canonicalPhone(peer.phone) || peer.phone, peer)
+  if (raw.originalLookup) peers.set(normalizeTomkayTarget(String(raw.originalLookup)), peer)
+  return peer
+}
+
 export async function lookupTomkayPeers(ids: string[]): Promise<TomkayPeer[]> {
   const normalized = Array.from(new Set(ids.map((id) => normalizeTomkayTarget(id)).filter(Boolean))).slice(0, 500)
-  const unknown = normalized.filter((id) => !peers.has(id))
-  if (unknown.length > 0) {
-    const response = await request({ t: 'lookupMany', ids: unknown })
+  const phoneLookups = normalized.filter((id) => isPhoneLike(id) && !peers.has(id))
+  const idLookups = normalized.filter((id) => !isPhoneLike(id) && !peers.has(id))
+  if (phoneLookups.length > 0 || idLookups.length > 0) {
+    const response = await request({
+      t: 'lookupMany',
+      ...(idLookups.length > 0 ? { ids: idLookups } : {}),
+      ...(phoneLookups.length > 0 ? { phones: phoneLookups } : {}),
+    })
     if (Array.isArray(response?.users)) {
-      response.users.forEach((peer: TomkayPeer) => {
-        if (peer?.id && peer.xPub && peer.edPub) {
-          const normalizedPeer: TomkayPeer = {
-            id: String(peer.id),
-            edPub: String(peer.edPub),
-            xPub: String(peer.xPub),
-            phone: peer.phone ? String(peer.phone) : undefined,
-          }
-          peers.set(normalizedPeer.id, normalizedPeer)
-          if (normalizedPeer.phone) peers.set(canonicalPhone(normalizedPeer.phone) || normalizedPeer.phone, normalizedPeer)
+      response.users.forEach((peer: TomkayPeer & { originalLookup?: unknown }) => {
+        const cached = cacheTomkayPeer(peer)
+        if (cached?.phone) {
+          const c = canonicalPhone(cached.phone)
+          if (c) phoneLookups.filter((p) => canonicalPhone(p) === c).forEach((p) => peers.set(p, cached))
         }
       })
     }

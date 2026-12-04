@@ -65,6 +65,12 @@ export function phoneChannel(value: string, defaultDialCode = ''): string {
   return phoneDigits(value)
 }
 
+/** Kararlı telefon kimliği: E.164, geçersizse ham değer. */
+export function canonicalPhone(value: string, defaultDialCode = ''): string {
+  const normalized = toE164(value, defaultDialCode)
+  return phoneDigits(normalized).length >= 7 ? normalized : String(value ?? '').trim()
+}
+
 /** E.164 numaradan bilinen alan kodunu bulur. */
 export function dialCodeFromPhone(value: string): string {
   const digits = phoneDigits(value)

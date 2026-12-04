@@ -307,9 +307,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [])
 
   /** Arama sinyallerini Tomkay şifreli zarf kanalından da iletir. */
-  const sendTomkaySignal = useCallback((row: unknown, receiverPhone: string) => {
-    if (!receiverPhone) return
+  const sendTomkaySignal = useCallback((row: unknown, receiverPhone: string, receiverId?: string) => {
     const rowData = row as SignalRow
+    const target = String(receiverPhone || receiverId || '').trim()
+    if (!target) return
     const hint =
       rowData.kind === 'invite'
         ? {
@@ -319,8 +320,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
             fromName: meRef.current?.displayName,
           }
         : undefined
-    void tomkayIdFor(receiverPhone)
-      .then(async (id) => {
+    void (async () => {
+      try {
+        const id = receiverPhone ? await tomkayIdFor(receiverPhone) : target
         recordDiagnostic('system', {
           event: 'CALL_INVITE',
           phase: 'signal',
@@ -338,10 +340,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
           sent,
           error: sent > 0 ? '' : 'tomkay_send_failed',
         })
-      })
-      .catch((error) => {
+      } catch (error) {
         recordDiagnostic('system', { event: 'CALL_INVITE', phase: 'error', error: String(error) })
-      })
+      }
+    })()
   }, [])
 
   const sendSignal = useCallback(
@@ -382,7 +384,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       // haberleşir. Alıcı kanalı E.164 numaradan türetilir; id kanalı yedektir.
       void relaySignal(receiverId, row, normalizedPhone)
       void sendInternetSignal(receiverId, row, normalizedPhone)
-      sendTomkaySignal(row, normalizedPhone)
+      sendTomkaySignal(row, normalizedPhone, receiverId)
       // Uzak Supabase kurulumlarında eski CHECK kısıtı `ringing` değerini
       // reddedebiliyor; ACK LAN/MQTT üzerinden zaten gönderiliyor. Yerel modda
       // aynı cihaz sekmeleri için tabloya yazmaya devam et.
@@ -432,7 +434,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       ;(list ?? []).forEach((invite) => {
         void relaySignal(invite.receiverId, invite.row, invite.receiverPhone)
         void sendInternetSignal(invite.receiverId, invite.row, invite.receiverPhone)
-        sendTomkaySignal(invite.row, invite.receiverPhone)
+        sendTomkaySignal(invite.row, invite.receiverPhone, invite.receiverId)
       })
     })
   }, [sendTomkaySignal])
@@ -979,6 +981,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         const normalized = peerPhone(id)
         if (phoneDigits(normalized).length >= 7) phoneByPeerRef.current.set(id, normalized)
       })
+      const recipientPhones = recipients.map((id) => peerPhone(id)).filter((p) => phoneDigits(p).length >= 7)
       const self: CallParticipant = {
         id: currentUser.id,
         name: currentUser.displayName,
@@ -1035,14 +1038,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return setError('media_denied')
       }
       await ensureIceConfig()
-      recipients.forEach((id) =>
+      recipients.forEach((id, idx) =>
         sendSignal('invite', id, {
           callId: next.id,
           conversationId,
           kind,
           isGroup: conversation.isGroup,
           participants: next.participants,
-        }),
+        }, recipientPhones[idx] || peerPhone(id)),
       )
       scheduleRingingTimeout(next.id)
     },

@@ -22,6 +22,7 @@ export type TomkayPeer = {
   id: string
   edPub: string
   xPub: string
+  phone?: string
 }
 
 const encoder = new TextEncoder()
