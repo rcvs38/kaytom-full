@@ -11,6 +11,10 @@ on:
     tags: ['v*']
   workflow_dispatch: {}
 
+# GitHub Release varlığı oluşturabilmek için varsayılan tokene içerik yazma izni.
+permissions:
+  contents: write
+
 jobs:
   resolve-version:
     runs-on: ubuntu-latest
@@ -77,7 +81,7 @@ jobs:
             fs.writeFileSync('android/app/build.gradle',s)"
 
       - name: Install
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Web build
         run: npm run build
@@ -129,7 +133,7 @@ jobs:
           node -e "const fs=require('fs');const p=require('./package.json');p.version=process.env.V;fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
 
       - name: Install
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Web build
         run: npm run build
