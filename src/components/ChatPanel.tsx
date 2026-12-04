@@ -82,7 +82,13 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
   // Android geri tuşu: önce açık medya önizlemesi, çekmece, dil/açık katmanlar
   // kapanır; hiçbiri yoksa App seviyesi sohbet listesine döner.
   useEffect(() => {
-    return registerBackHandler(() => {
+    return registerBackHandler('chatpanel', () => {
+      try {
+        const box = (window as unknown as Record<string, any>).__kaytomBack
+        if (box) box.handled.push({ at: Date.now(), handledBy: 'chat-media' })
+      } catch {
+        /* tanı */
+      }
       if (media) {
         setMedia(null)
         return true

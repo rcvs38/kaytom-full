@@ -52,3 +52,20 @@ SONUÇ ✅
 - evidence_phone_video_call.png
 
 ## Özet: 6/6 geçti. MQTT fallback'e düşme / sinyal kaybı gözlenmedi.
+
+---
+
+## EK — 5 Kritik Geliştirme Canlı Test Turu (v2026-12-04.4)
+
+Yeni turun tam raporu: `docs/GUNCELLEME_5_KRITIK_20261204.md`
+
+Sonuç özeti:
+- TEST a) İki yönlü mesaj: PC→telefon ve telefon→PC marker metinler doğrulandı ✅
+- TEST b) 15 MB+ medya PC→telefon: 16,3 MB resim + 20,8 MB video + 15 MB PDF +
+  ekran görüntüsü; alıcı sohbette önizledi ve tam baytlar adb ile
+  `Download/KAYTOM/{Resimler,Videolar,PDF ve Belgeler,Ekran Goruntuleri}`
+  klasörlerinde kanıtlandı. Telefon→PC 20,8 MB video da PC'de açıldı ✅
+- TEST c) Sesli arama (PC→tel) + görüntülü arama (tel→PC) iki yönde bağlandı,
+  video akışları iki uçta çalıştı; üst bar 360 px'te taşmadı ✅
+- TEST d) Geri tuşu: medya önizlemeyi kapattı / sohbetten listeye döndü /
+  ana ekranda arka plana aldı (uygulama kapanmadı) ✅

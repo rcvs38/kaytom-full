@@ -6,6 +6,7 @@ import { Lock } from 'lucide-react'
 import { getStoredLanguage } from './i18n'
 import { useApp } from './lib/AppContext'
 import { runBackHandlers } from './lib/backButton'
+import { ensureKaytomFolders } from './lib/kaytomMedia'
 import { OWNER_EMAIL } from './lib/localBackend'
 import { getOwnPhone } from './lib/ownPhone'
 import { backendKind } from './lib/supabase'
@@ -68,6 +69,12 @@ export default function App() {
   useEffect(() => {
     void applyPrivacySettings()
     return startAutoLockWatcher()
+  }, [])
+
+  // Android: KAYTOM indirme klasörlerini açılışta oluştur.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    void ensureKaytomFolders()
   }, [])
 
   // Çıkış yapılınca iki adımlı doğrulama oturumu sıfırlanır.
@@ -152,6 +159,12 @@ export default function App() {
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     const handle = CapacitorApp.addListener('backButton', () => {
+      try {
+        const box = (window as unknown as Record<string, any>).__kaytomBack
+        if (box) box.fires += 1
+      } catch {
+        /* tanı */
+      }
       if (runBackHandlers()) return
       if (newChatOpen) {
         setNewChatOpen(false)

@@ -51,14 +51,26 @@ export function kaytomMediaSupported(): boolean {
 /** Mesaj türüne göre KAYTOM klasörünü seçer; ekran görüntüsü adı olanlar ayrı klasöre gider. */
 export function kaytomFolderFor(kind: string, name = '', meta?: { screenshot?: boolean }): KaytomFolder {
   if (kind === 'image') {
-    const lower = name.toLocaleLowerCase()
-    const looksLikeScreenshot =
-      meta?.screenshot === true ||
-      /\b(screenshot|screen_?shot|ekran\s*goruntusu|ekran\s*görüntüsü|screen_capture)\b/i.test(lower)
-    return looksLikeScreenshot ? 'screenshots' : 'images'
+    if (meta?.screenshot === true) return 'screenshots'
+    // Alt çizgi/tire/sayı ekran görüntüsü adlarında sıktır: "Screenshot_2026...", "Screen_Shot-1"
+    const normalized = String(name ?? '')
+      .toLocaleLowerCase()
+      .replace(/[_\-]+/g, ' ')
+    if (/\b(screenshot|screen ?shot|ekran goruntusu|ekran g\u00f6r\u00fcnt\u00fcs\u00fc|screen ?capture)\b/.test(normalized)) {
+      return 'screenshots'
+    }
+    return 'images'
   }
   if (kind === 'video') return 'videos'
   return 'documents'
+}
+
+/** KAYTOM dört alt klasörünü telefonda açılışta oluşturur (dosya yöneticisinde hep görünür). */
+export async function ensureKaytomFolders(): Promise<void> {
+  if (!kaytomMediaSupported()) return
+  const native = plugin()
+  if (!native) return
+  await native.ensureFolders().catch(() => undefined)
 }
 
 function blobSliceSize(): number {

@@ -3,19 +3,35 @@
  *
  * Ekran içi katmanlar (medya önizleme, modal, arama çubuğu...) geri tuşuna
  * tıklayınca kapanmayı istiyorsa çağrı sırasını tutar: en içteki katman
- * `true` dönene kadar dışarıya sızabilir; hiçbir katman sahiplenmezse üst
- * seviye (App) kendi gezinme adımlarını uygular.
+ * `true` dönene kadar dışarıya sızabilir. Her bileşen yalnızca TEK kayıt
+ * tutar (`key`); yeniden render'da eski kapalı kapanış güncellenir, böylece
+ * bayat katmanlar kuyrukta birikip geri tuşunu yanlış sahiplenemez.
  */
 
 type BackHandler = () => boolean
 
-const stack: BackHandler[] = []
+interface BackEntry {
+  key: string | symbol
+  handler: BackHandler
+}
 
-/** Geri tuşu dinleyicisi kaydeder; dönen fonksiyon kaydı kaldırır. */
-export function registerBackHandler(handler: BackHandler): () => void {
-  stack.push(handler)
+const stack: BackEntry[] = []
+
+export type BackHandlerKey = string | symbol
+
+/**
+ * Geri tuşu dinleyicisi kaydeder (aynı key varsa en yeni kapanışı kullanır).
+ * Dönen fonksiyon kaydı kaldırır.
+ */
+export function registerBackHandler(key: BackHandlerKey, handler: BackHandler): () => void {
+  const existing = stack.find((entry) => entry.key === key)
+  if (existing) {
+    existing.handler = handler
+  } else {
+    stack.push({ key, handler })
+  }
   return () => {
-    const index = stack.indexOf(handler)
+    const index = stack.findIndex((entry) => entry.key === key)
     if (index >= 0) stack.splice(index, 1)
   }
 }
@@ -24,10 +40,27 @@ export function registerBackHandler(handler: BackHandler): () => void {
 export function runBackHandlers(): boolean {
   for (let index = stack.length - 1; index >= 0; index -= 1) {
     try {
-      if (stack[index]()) return true
+      if (stack[index].handler()) return true
     } catch {
       /* bozuk katman atlanır */
     }
   }
   return false
+}
+
+/**
+ * Tanılama (yalnızca hata ayıklama): geri tuşu olaylarını ve sonucu gezdirilebilir
+ * yapar. Uygulama davranışını değiştirmez.
+ */
+if (typeof window !== 'undefined') {
+  try {
+    if (!(window as unknown as Record<string, unknown>).__kaytomBack) {
+      ;(window as unknown as Record<string, unknown>).__kaytomBack = {
+        fires: 0,
+        handled: [] as Array<{ at: number; handledBy: string }>,
+      }
+    }
+  } catch {
+    /* window yok */
+  }
 }
