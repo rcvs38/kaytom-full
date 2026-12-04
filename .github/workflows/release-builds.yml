@@ -81,9 +81,13 @@ jobs:
             fs.writeFileSync('android/app/build.gradle',s)"
 
       - name: Install
+        env:
+          npm_config_script_shell: /bin/bash
         run: npm ci --ignore-scripts
 
       - name: Web build
+        env:
+          npm_config_script_shell: /bin/bash
         run: npm run build
 
       - name: Capacitor sync
@@ -133,9 +137,13 @@ jobs:
           node -e "const fs=require('fs');const p=require('./package.json');p.version=process.env.V;fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
 
       - name: Install
+        env:
+          npm_config_script_shell: /bin/bash
         run: npm ci --ignore-scripts
 
       - name: Web build
+        env:
+          npm_config_script_shell: /bin/bash
         run: npm run build
 
       - name: Electron build (NSIS)
