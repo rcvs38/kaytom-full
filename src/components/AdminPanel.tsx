@@ -322,7 +322,7 @@ export function AdminPanel({ open, onClose }: Props) {
               ) : published ? (
                 <div className="rounded-xl border border-line bg-hoverbg/50 p-3">
                   <div className="flex items-center gap-2">
-                    <span className="rounded-lg bg-brand px-2 py-1 text-[11px] font-bold text-white">{t('update.version', { version: published.version })}</span>
+                    <span className="rounded-lg bg-brand px-2 py-1 text-[11px] font-bold text-white">{t('kx.update.version', { version: published.version })}</span>
                     <span className="text-[10px] text-muted">{t('admin.updateBuildCode', { buildCode: published.buildCode })}</span>
                     {published.mandatory && <span className="rounded-full bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-500">forced</span>}
                   </div>
@@ -346,7 +346,7 @@ export function AdminPanel({ open, onClose }: Props) {
                 <div className="rounded-xl border border-brand/30 bg-brand/5 p-3">
                   <div className="flex items-center gap-2">
                     <RefreshCw className="h-4 w-4 shrink-0 text-brand" />
-                    <span className="rounded-lg bg-brand px-2 py-1 text-[11px] font-bold text-white">{t('update.version', { version: preview.version })}</span>
+                    <span className="rounded-lg bg-brand px-2 py-1 text-[11px] font-bold text-white">{t('kx.update.version', { version: preview.version })}</span>
                   </div>
                   <div className="mt-1.5 flex gap-2 text-[11px]">
                     {preview.apkUrl && <a className="text-brand underline" href={preview.apkUrl} target="_blank" rel="noreferrer">{t('admin.updateApk')}</a>}

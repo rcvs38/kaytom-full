@@ -73,26 +73,26 @@ export function UpdateDialog() {
         <div className="border-b border-line px-5 py-4">
           <div className="flex items-center gap-2">
             <Rocket className="h-5 w-5 text-brand" />
-            <h2 className="text-base font-bold">{t('update.title')}</h2>
+            <h2 className="text-base font-bold">{t('kx.update.title')}</h2>
           </div>
           {update.mandatory && (
             <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-500">
               <AlertTriangle className="h-3.5 w-3.5" />
-              {t('update.mandatory')}
+              {t('kx.update.mandatory')}
             </p>
           )}
         </div>
 
         <div className="px-5 py-4">
-          <p className="mb-2 text-xs leading-5 text-muted">{t('update.subtitle')}</p>
+          <p className="mb-2 text-xs leading-5 text-muted">{t('kx.update.subtitle')}</p>
           <div className="mb-3 flex items-center gap-2 rounded-xl bg-brand/5 p-3">
-            <span className="rounded-lg bg-brand px-2 py-1 text-[11px] font-bold text-white">{t('update.version', { version: update.version })}</span>
+            <span className="rounded-lg bg-brand px-2 py-1 text-[11px] font-bold text-white">{t('kx.update.version', { version: update.version })}</span>
             {update.buildCode > 0 && <span className="text-[10px] text-muted">build {update.buildCode}</span>}
           </div>
 
           {update.notes && (
             <div className="mb-3 rounded-xl bg-hoverbg p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">{t('update.notesLabel')}</p>
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">{t('kx.update.notesLabel')}</p>
               <p className="text-xs leading-5">{update.notes}</p>
             </div>
           )}
@@ -101,7 +101,7 @@ export function UpdateDialog() {
             <div className="mb-3 rounded-xl border border-line p-3">
               <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
                 <Download className="h-4 w-4 text-brand" />
-                {stage === 'installing' ? t('update.installing') : t('update.downloading')}
+                {stage === 'installing' ? t('kx.update.installing') : t('kx.update.downloading')}
               </div>
               {stage === 'downloading' && (
                 <>
@@ -109,7 +109,7 @@ export function UpdateDialog() {
                     <div className="h-full rounded-full bg-brand transition-all" style={{ width: `${percent}%` }} />
                   </div>
                   <p className="mt-1 text-[11px] text-muted">
-                    {total > 0 ? t('update.mb', { received: mb(received), total: mb(total) }) : `${percent}%`}
+                    {total > 0 ? t('kx.update.mb', { received: mb(received), total: mb(total) }) : `${percent}%`}
                   </p>
                 </>
               )}
@@ -119,21 +119,21 @@ export function UpdateDialog() {
           {stage === 'launched' && (
             <div className="mb-3 flex items-center gap-2 rounded-xl bg-emerald-500/10 p-3 text-xs font-semibold text-emerald-600">
               <CheckCircle2 className="h-4 w-4" />
-              {t('update.launched')}
+              {t('kx.update.launched')}
             </div>
           )}
 
           {stage === 'opened' && (
             <div className="mb-3 flex items-center gap-2 rounded-xl bg-emerald-500/10 p-3 text-xs font-semibold text-emerald-600">
               <CheckCircle2 className="h-4 w-4" />
-              {t('update.opened')}
+              {t('kx.update.opened')}
             </div>
           )}
 
           {stage === 'failed' && (
             <div className="mb-3 flex items-center gap-2 rounded-xl bg-rose-500/10 p-3 text-xs font-semibold text-rose-500">
               <XCircle className="h-4 w-4" />
-              {t('update.failed')}
+              {t('kx.update.failed')}
             </div>
           )}
         </div>
@@ -146,15 +146,15 @@ export function UpdateDialog() {
             className={cn('btn-primary w-full', busy && 'opacity-60')}
           >
             <Download className="h-4 w-4" />
-            {busy ? t('update.downloading') : t('update.now')}
+            {busy ? t('kx.update.downloading') : t('kx.update.now')}
           </button>
           {!update.mandatory && stage !== 'launched' && stage !== 'opened' && (
             <button type="button" className="mt-2 w-full rounded-xl border border-line py-2.5 text-sm font-medium text-muted hover:bg-hoverbg" onClick={dismiss}>
-              {t('update.later')}
+              {t('kx.update.later')}
             </button>
           )}
           {update.mandatory && stage === 'failed' && (
-            <p className="mt-2 text-center text-[11px] text-rose-500">{t('update.mandatory')}</p>
+            <p className="mt-2 text-center text-[11px] text-rose-500">{t('kx.update.mandatory')}</p>
           )}
         </div>
       </div>
