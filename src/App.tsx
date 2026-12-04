@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
-import { Lock } from 'lucide-react'
+import { Lock, Megaphone } from 'lucide-react'
 import { getStoredLanguage } from './i18n'
 import { useApp } from './lib/AppContext'
 import { runBackHandlers } from './lib/backButton'
@@ -12,6 +12,8 @@ import { getOwnPhone } from './lib/ownPhone'
 import { backendKind } from './lib/supabase'
 import { requestStartupPermissions } from './lib/permissions'
 import { dialCodeFromPhone, phoneDigits, toE164 } from './lib/phone'
+import { isAppOwnerPhone } from './lib/adminApi'
+import { fetchAdminBroadcast, subscribeAdminBroadcast, type AdminBroadcast } from './lib/tomkayRelay'
 import { applyPrivacySettings, startAutoLockWatcher, useAppLock } from './lib/security'
 import { clearTwoStepSession, isTwoStepSessionVerified } from './lib/kx/accountSecurity'
 import { useChatMeta, useChatsUnlocked } from './lib/kx/chatMeta'
@@ -47,6 +49,9 @@ export default function App() {
   const { t } = useTranslation()
   const { show } = useToast()
   const { initializing, me, conversations, activeId, setActiveId, settings, isAdmin, setOwnPhoneNumber, unread } = useApp()
+  // Yönetici menüsü yalnızca Uygulama Sahibi numarasıyla giriş yapıldığında görünür.
+  const appOwner = isAppOwnerPhone(getOwnPhone()) || isAppOwnerPhone(me?.phone)
+  const [broadcast, setBroadcast] = useState<AdminBroadcast | null>(null)
   const [welcomeDone, setWelcomeDone] = useState(() => Boolean(getStoredLanguage()))
   const [phoneReady, setPhoneReady] = useState(() => Boolean(getOwnPhone()))
   const [tab, setTab] = useState<MainTab>('chats')
@@ -88,6 +93,12 @@ export default function App() {
       })
     }
     return () => window.clearTimeout(initial)
+  }, [])
+
+  // Genel duyuru / bakım bandı: açılışta sunucudan çek ve canlı WS yayınını dinle.
+  useEffect(() => {
+    void fetchAdminBroadcast().then(setBroadcast)
+    return subscribeAdminBroadcast(setBroadcast)
   }, [])
 
   // Çıkış yapılınca iki adımlı doğrulama oturumu sıfırlanır.
@@ -295,6 +306,17 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-panel">
+      {broadcast && (
+        <button
+          type="button"
+          onClick={() => setBroadcast(null)}
+          className="absolute inset-x-0 top-0 z-[60] flex items-center justify-center gap-2 bg-rose-600 px-4 py-2 text-center text-xs font-semibold text-white shadow-lg"
+        >
+          <Megaphone className="h-3.5 w-3.5 shrink-0" />
+          <span className="block truncate">{broadcast.kind === 'maintenance' ? '🔧 ' : ''}{broadcast.text}</span>
+          <span className="ml-1 shrink-0 text-[10px] opacity-80">(×)</span>
+        </button>
+      )}
       <MainNav variant="rail" tab={tab} onTab={changeTab} badges={badges} />
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex min-h-0 flex-1">
@@ -312,6 +334,7 @@ export default function App() {
                   onSettings={() => setSettingsOpen(true)}
                   onProfile={() => setSettingsOpen(true)}
                   onAdmin={() => setAdminOpen(true)}
+                  canAdmin={appOwner}
                 />
               </div>
               <div className={cn('h-full min-w-0 flex-1', active || contactsSection ? 'block' : 'hidden md:block')}>
@@ -362,6 +385,7 @@ export default function App() {
                   onAdvanced={() => setSettingsOpen(true)}
                   onQr={() => setQrOpen(true)}
                   onAdmin={() => setAdminOpen(true)}
+                  canAdmin={appOwner}
                 />
               )}
             </div>
@@ -401,7 +425,7 @@ export default function App() {
         }}
       />
       <QrPanel open={qrOpen} onClose={() => setQrOpen(false)} />
-      <AdminPanel open={adminOpen && isAdmin} onClose={() => setAdminOpen(false)} />
+      <AdminPanel open={adminOpen && appOwner} onClose={() => setAdminOpen(false)} />
       <ChatLockSecretDialog open={unlockOpen} mode="unlock" onClose={() => setUnlockOpen(false)} onDone={() => setUnlockOpen(false)} />
       <CallOverlay />
       <UpdateDialog />

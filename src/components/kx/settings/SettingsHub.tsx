@@ -20,11 +20,13 @@ interface Props {
   onAdvanced: () => void
   onQr: () => void
   onAdmin: () => void
+  /** Yönetici menüsünün görünürlüğü — yalnızca Uygulama Sahibi numarası girişinde true. */
+  canAdmin?: boolean
   initialPage?: SettingsPageId | null
 }
 
 /** Ayarlar sekmesi: Hesap, Gizlilik, Sohbetler, Bildirimler, Depolama ve Veriler, Bağlı Cihazlar. */
-export function SettingsHub({ onAdvanced, onQr, onAdmin, initialPage = null }: Props) {
+export function SettingsHub({ onAdvanced, onQr, onAdmin, canAdmin = true, initialPage = null }: Props) {
   const { t } = useTranslation()
   const { me, isAdmin, signOut } = useApp()
   const [page, setPage] = useState<SettingsPageId | null>(initialPage)
@@ -81,7 +83,7 @@ export function SettingsHub({ onAdvanced, onQr, onAdmin, initialPage = null }: P
           <div className="mb-4 rounded-2xl border border-line bg-surface p-2">
             <NavRow icon={<SlidersHorizontal className="h-5 w-5" />} label={t('kx.advanced.title')} hint={t('kx.advanced.hint')} onClick={onAdvanced} />
             <NavRow icon={<QrCode className="h-5 w-5" />} label={t('qr.title')} onClick={onQr} />
-            {isAdmin && <NavRow icon={<ShieldCheck className="h-5 w-5" />} label={t('admin.title')} onClick={onAdmin} />}
+            {isAdmin && canAdmin && <NavRow icon={<ShieldCheck className="h-5 w-5" />} label={t('admin.title')} onClick={onAdmin} />}
             <NavRow
               icon={<UserCircle2 className="h-5 w-5" />}
               label={t('common.logout')}

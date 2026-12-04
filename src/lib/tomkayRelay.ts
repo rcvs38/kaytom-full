@@ -37,6 +37,57 @@ const WAKE_RETRY_MS = 30_000
 
 export const TOMKAY_DIAGNOSTIC_EVENT = 'kaytom:tomkay-diagnostic'
 
+/** Sunucudaki genel duyuru/bakım bandı içeriği (yönetici yayınlar). */
+export type AdminBroadcast = { id: string; text: string; kind: 'announcement' | 'maintenance'; at: number }
+
+/** Bu istemcinin platform türü (sunucu çoklu cihaz özetinde telefon/PC ayrımı yapar). */
+function detectPlatform(): string {
+  try {
+    const w = window as unknown as Record<string, unknown>
+    if (typeof navigator !== 'undefined') {
+      const ua = String(navigator.userAgent || '')
+      if (/Android/i.test(ua)) return 'android'
+      if (/Electron/i.test(ua)) return 'electron'
+    }
+    if (typeof w !== 'undefined' && (w.kaytomAppUpdate || w.kaytomTomkay)) return 'electron'
+  } catch {
+    /* platform tespit edilemedi */
+  }
+  return 'unknown'
+}
+
+const broadcastListeners = new Set<(b: AdminBroadcast | null) => void>()
+
+/** Genel duyuru bandı aboneliği: sunucudan anlık `admin_broadcast` gelince çağrılır. */
+export function subscribeAdminBroadcast(listener: (b: AdminBroadcast | null) => void): () => void {
+  broadcastListeners.add(listener)
+  return () => broadcastListeners.delete(listener)
+}
+
+/** Açılışta sunucudan mevcut duyuru bandını (varsa) getirir. */
+export async function fetchAdminBroadcast(): Promise<AdminBroadcast | null> {
+  try {
+    const base = await getActiveTomkayServerUrlHttps()
+    const res = await fetch(`${base}/api/broadcast`, { cache: 'no-store', credentials: 'omit' })
+    if (!res.ok) return null
+    const data = await res.json()
+    return data?.broadcast ?? null
+  } catch {
+    return null
+  }
+}
+
+async function getActiveTomkayServerUrlHttps(): Promise<string> {
+  const relay = getActiveTomkayServerUrl()
+  try {
+    const parsed = new URL(relay)
+    parsed.protocol = parsed.protocol === 'wss:' ? 'https:' : 'http:'
+    return parsed.toString().replace(/\/$/, '')
+  } catch {
+    return 'https://kaytom-tomkay-relay.onrender.com'
+  }
+}
+
 export type TomkayStatus = 'offline' | 'connecting' | 'online'
 
 export type TomkayIncoming = {
@@ -388,7 +439,7 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
       // Kayıt sırasında id_taken kurtarması soketi/kimliği değiştirdiyse eski
       // nonce ile imzalanmış auth gönderilmez.
       if (socket !== challengeSocket || identity !== challengeIdentity || !identity) return
-      send({ t: 'auth', id: identity.id, sig })
+      send({ t: 'auth', id: identity.id, sig, platform: detectPlatform() })
       emitDiagnostic('auth_sent', { id: identity.id, server: serverUrl })
     } catch (error) {
       emitDiagnostic('challenge_failed', { error: String(error), server: serverUrl })
@@ -443,6 +494,22 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
   // Canlı OTA sinyali: sunucudan tüm kullanıcılara yayınlanan yeni sürüm.
   if (message?.t === 'app_update') {
     void import('./appUpdate').then((m) => m.consumeIncomingAppUpdate(message))
+    return
+  }
+
+  // Genel duyuru / bakım bandı yayını (Uygulama Sahibi'nden).
+  if (message?.t === 'admin_broadcast') {
+    const b: AdminBroadcast = {
+      id: String(message.id || ''),
+      text: String(message.text || message.message || ''),
+      kind: message.kind === 'maintenance' ? 'maintenance' : 'announcement',
+      at: Number(message.at || Date.now()),
+    }
+    broadcastListeners.forEach((listener) => listener(b))
+    return
+  }
+  if (message?.t === 'admin_broadcast_clear') {
+    broadcastListeners.forEach((listener) => listener(null))
     return
   }
 
@@ -803,7 +870,7 @@ export async function lookupTomkayPeer(idOrPhone: string): Promise<TomkayPeer | 
 
 export async function registerPhoneNumber(phone: string, deviceId: string): Promise<boolean> {
   try {
-    const response = await request({ t: 'phone-register', phone, deviceId })
+    const response = await request({ t: 'phone-register', phone, deviceId, platform: detectPlatform() })
     return response?.t === 'phone-registered'
   } catch {
     return false

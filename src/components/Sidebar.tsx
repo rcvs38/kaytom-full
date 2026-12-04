@@ -42,12 +42,14 @@ interface Props {
   onSettings: () => void
   onProfile: () => void
   onAdmin: () => void
+  /** Yönetici menüsünün görünürlüğü — yalnızca Uygulama Sahibi numarası girişinde true. */
+  canAdmin?: boolean
 }
 
 type Filter = 'all' | 'unread' | 'favorites' | 'groups'
 type View = 'main' | 'archived' | 'locked'
 
-export function Sidebar({ onNewChat, onNewGroup, onContacts, onQr, onSettings, onProfile, onAdmin }: Props) {
+export function Sidebar({ onNewChat, onNewGroup, onContacts, onQr, onSettings, onProfile, onAdmin, canAdmin }: Props) {
   const { t, i18n } = useTranslation()
   const {
     me,
@@ -184,7 +186,7 @@ export function Sidebar({ onNewChat, onNewGroup, onContacts, onQr, onSettings, o
                       <Settings className="h-4 w-4" />
                       {t('kx.advanced.title')}
                     </button>
-                    {isAdmin && (
+                    {isAdmin && canAdmin && (
                       <button type="button" className="btn-ghost w-full justify-start text-brand" onClick={() => { setMenuOpen(false); onAdmin() }}>
                         <ShieldCheck className="h-4 w-4" />
                         {t('admin.title')}
