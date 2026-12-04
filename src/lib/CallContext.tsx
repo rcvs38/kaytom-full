@@ -39,9 +39,9 @@ import { emitIceDiagnostic, refreshIceServers } from './iceConfig'
 import { NETWORK_CHANGE_EVENT, startNetworkEvents } from './networkInfo'
 import { getOwnPhone, OWN_PHONE_EVENT } from './ownPhone'
 import { recordDiagnostic } from './diagnostics'
-import { getActiveTomkayServerUrl, getTomkayStatus, sendTomkayPayload, tomkayIdFor } from './tomkayRelay'
+import { getActiveTomkayServerUrl, getTomkayStatus, lookupTomkayPeers, sendTomkayPayload } from './tomkayRelay'
 import { dialCodeFromPhone, phoneDigits, toE164 } from './phone'
-import { canonicalPeerPhone, resolvePeerPhone } from './peerTargets'
+import { canonicalPeerPhone, resolvePeerPhone, samePhone } from './peerTargets'
 import { loadCallHistory, persistCallHistory, type CallLogEntry } from './callHistory'
 import { uuid } from './utils'
 import { useApp } from './AppContext'
@@ -306,11 +306,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
     return iceReadyRef.current
   }, [])
 
-  /** Arama sinyallerini Tomkay şifreli zarf kanalından da iletir. */
+  /** Arama sinyallerini Tomkay sifreli zarf kanalindan da iletir. */
   const sendTomkaySignal = useCallback((row: unknown, receiverPhone: string, receiverId?: string) => {
     const rowData = row as SignalRow
-    const target = String(receiverPhone || receiverId || '').trim()
-    if (!target) return
+    const ownPhone = getOwnPhone() || meRef.current?.phone || ''
+    const phone = canonicalPeerPhone(receiverPhone || '', ownPhone)
+    const fallbackId = String(receiverId || '').trim()
+    if (!phone && !fallbackId) return
     const hint =
       rowData.kind === 'invite'
         ? {
@@ -322,20 +324,29 @@ export function CallProvider({ children }: { children: ReactNode }) {
         : undefined
     void (async () => {
       try {
-        const id = receiverPhone ? await tomkayIdFor(receiverPhone) : target
+        // Once telefonla sunucudan gercek kayitli kullaniciyi coz (hash ID'ye guvenme).
+        let resolvedId = ''
+        if (phone) {
+          const peers = await lookupTomkayPeers([phone])
+          const match = peers.find((p) => samePhone(p.phone ?? '', phone)) ?? peers[0]
+          resolvedId = match?.id ?? ''
+          if (resolvedId && phone) phoneByPeerRef.current.set(receiverId || resolvedId, phone)
+        }
+        if (!resolvedId && fallbackId && !/^\+?[0-9\s().-]{7,}$/.test(fallbackId)) resolvedId = fallbackId
+        const targets = Array.from(new Set([resolvedId, phone, fallbackId].filter(Boolean)))
         recordDiagnostic('system', {
           event: 'CALL_INVITE',
           phase: 'signal',
-          to: id,
+          to: targets.join(','),
           callId: rowData.payload.callId,
           kind: rowData.payload.kind,
           server: getActiveTomkayServerUrl(),
         })
-        const sent = await sendTomkayPayload([id], { type: 'call', row }, hint)
+        const sent = await sendTomkayPayload(targets, { type: 'call', row }, hint)
         recordDiagnostic('system', {
           event: 'CALL_INVITE',
           phase: 'result',
-          to: id,
+          to: targets.join(','),
           callId: rowData.payload.callId,
           sent,
           error: sent > 0 ? '' : 'tomkay_send_failed',
