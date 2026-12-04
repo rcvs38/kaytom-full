@@ -7,6 +7,13 @@ services:
     plan: free
     autoDeploy: true
     healthCheckPath: /health
+    # Kalıcı disk: yayınlanmış OTA sürümü /data/data-update.json içinde tutulur.
+    # Ücretsiz planda disk bağlanamaz; o zaman GitHub Releases API yedeği devreye
+    # girer ve sürüm bilgisi yeniden başlatmalarda kaybolmaz.
+    disk:
+      name: kaytom-update-data
+      mountPath: /data
+      sizeGB: 1
     envVars:
       - key: NODE_ENV
         value: production
