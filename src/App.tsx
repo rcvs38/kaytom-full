@@ -19,6 +19,7 @@ import { useKxPrefs } from './lib/kx/prefs'
 import { channelStore, followChannel, parseChannelLink, statusStore, updatesBadgeCount } from './lib/kx/updates'
 import { parseCallLink } from './lib/kx/callLinks'
 import type { Conversation } from './lib/types'
+import { refreshUpdateCheck } from './lib/appUpdate'
 import { cn } from './lib/utils'
 import { AdminPanel } from './components/AdminPanel'
 import { AuthScreen } from './components/AuthScreen'
@@ -39,6 +40,7 @@ import { MainNav, type MainTab } from './components/kx/MainNav'
 import { SettingsHub } from './components/kx/settings/SettingsHub'
 import { TwoStepGate } from './components/kx/TwoStepGate'
 import { UpdatesPanel } from './components/kx/updates/UpdatesPanel'
+import { UpdateDialog } from './components/UpdateDialog'
 import { useToast } from './components/Toast'
 
 export default function App() {
@@ -75,6 +77,17 @@ export default function App() {
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     void ensureKaytomFolders()
+  }, [])
+
+  // OTA güncelleme: açılışta ve ön plana gelişte sunucudaki sürümü karşılaştır.
+  useEffect(() => {
+    const initial = window.setTimeout(() => void refreshUpdateCheck(), 2500)
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) void refreshUpdateCheck()
+      })
+    }
+    return () => window.clearTimeout(initial)
   }, [])
 
   // Çıkış yapılınca iki adımlı doğrulama oturumu sıfırlanır.
@@ -391,6 +404,7 @@ export default function App() {
       <AdminPanel open={adminOpen && isAdmin} onClose={() => setAdminOpen(false)} />
       <ChatLockSecretDialog open={unlockOpen} mode="unlock" onClose={() => setUnlockOpen(false)} onDone={() => setUnlockOpen(false)} />
       <CallOverlay />
+      <UpdateDialog />
     </div>
   )
 }

@@ -9,8 +9,8 @@ ENV NODE_ENV=production \
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && mkdir -p /data
 
-# server.js requires ./env and ./fcm — hepsi kopyalanmalı.
-COPY server.js env.js fcm.js ./
+# server.js requires ./env, ./fcm ve ./update — hepsi kopyalanmalı.
+COPY server.js env.js fcm.js update.js ./
 
 VOLUME /data
 EXPOSE 8080

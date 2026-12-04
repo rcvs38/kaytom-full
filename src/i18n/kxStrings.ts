@@ -458,6 +458,22 @@ const S: Record<string, Row> = {
   'event.attendees': ['Katılım durumu', 'Responses', 'Antworten'],
   'event.noResponses': ['Henüz yanıt yok.', 'No responses yet.', 'Noch keine Antworten.'],
   'event.addCalendar': ['Takvime ekle', 'Add to calendar', 'Zum Kalender'],
+
+  /* ------------------------------------------------------------------ OTA */
+  'update.title': ['Yeni Güncelleme Mevcut', 'Update Available', 'Neues Update verfügbar'],
+  'update.subtitle': ['KAYTOM\'un yeni bir sürümü yayınlandı. Kurulumu başlatmak için aşağıdaki butonu kullan.', 'A new version of KAYTOM is available. Use the button below to start installing.', 'Eine neue KAYTOM-Version ist verfügbar. Starte die Installation mit dem Button.'],
+  'update.version': ['Sürüm {{version}}', 'Version {{version}}', 'Version {{version}}'],
+  'update.notesLabel': ['Sürüm Notu', 'Update Notes', 'Versionshinweise'],
+  'update.mandatory': ['Zorunlu Güncelleme — kapatılamaz', 'Mandatory update — cannot be closed', 'Erforderliches Update — kann nicht geschlossen werden'],
+  'update.now': ['Şimdi Güncelle', 'Update Now', 'Jetzt updaten'],
+  'update.later': ['Daha Sonra', 'Later', 'Später'],
+  'update.downloading': ['İndiriliyor…', 'Downloading…', 'Wird geladen…'],
+  'update.installing': ['İndirme tamam; kurulum başlıyor…', 'Download complete; installation starting…', 'Download fertig; Installation startet…'],
+  'update.launched': ['Kurulum başlatıldı. Kurulum penceresi indirilen sürümü açar.', 'Installer launched. It will open the downloaded version.', 'Installationsprogramm gestartet. Es öffnet die geladene Version.'],
+  'update.failed': ['İndirme veya kurulum başlayamadı. Lütfen tekrar dene.', 'Download or install could not start. Please try again.', 'Download oder Installation konnte nicht starten. Bitte erneut versuchen.'],
+  'update.opened': ['İndirme bağlantısı açıldı.', 'Download link opened.', 'Download-Link geöffnet.'],
+  'update.mb': ['{{received}} / {{total}} MB', '{{received}} / {{total}} MB', '{{received}} / {{total}} MB'],
+  'update.close': ['Kapat', 'Close', 'Schließen'],
 }
 
 /** Doğrudan `callErrors` ad alanına eklenen arama hata metinleri. */

@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 require('./env').loadRuntimeEnv();
 const fcm = require('./fcm');
+const { UpdateManager } = require('./update');
 
 const ED_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 // Zarf üst sınırı 4 MB: istemci büyük dosyaları ~2 MB'lık parçalara bölüp her
@@ -12,6 +13,18 @@ const ED_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 // zarf ya da WebSocket frame'i bu sınırı aşarsa istemci başka parçayacağı için
 // toplam dosya boyutu RAM'e değil diske yazılarak birleştirilir.
 const MAX_ENV = 4 * 1024 * 1024, MAX_QUEUE = 6000, TTL = 30 * 24 * 3600 * 1000;
+
+// OTA güncelleme: Uygulama Sahibi yayınlama yetkisi. Render panelinden (env)
+// değiştirilebilir; boşsa yerleşik geliştirme anahtarı kullanılır.
+const ADMIN_KEY = process.env.ADMIN_KEY || 'kaytom-admin-2026';
+// GitHub Releases kalıcı indirme kaynağı (env ile ayarlanabilir).
+const GITHUB_OWNER = process.env.GITHUB_OWNER || 'rcvs38';
+const GITHUB_REPO = process.env.GITHUB_REPO || 'kaytom-full';
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
+// Yayınlanmış sürümün diskte kalıcı kopyası (Render /data/ yeniden başlatmada korunur).
+const updateStateFile = () =>
+  process.env.UPDATE_STATE_FILE ||
+  (process.env.DB_FILE ? String(process.env.DB_FILE).replace(/\.json$/, '') + '-update.json' : './update-state.json');
 const validId = s => typeof s === 'string' && /^[a-z0-9_.-]{3,64}$/.test(s);
 const validKey = s => typeof s === 'string' && Buffer.from(s, 'base64').length === 32;
 
@@ -50,7 +63,7 @@ function looksLikePhone(value) {
 }
 // /health yanitinda gorunur: Render'daki canli sunucunun hangi surumu
 // calistirdigini tek istekle dogrulamak icin artirilir.
-const RELAY_VERSION = '2026-12-04.4';
+const RELAY_VERSION = '2026-12-04.6';
 const PROTOCOL = 1;
 const STARTED_AT = Date.now();
 
@@ -68,6 +81,17 @@ function start(port, dbFile) {
   const notify = (id, on) => { for (const w of watchers.get(id) || []) send(w, { t: 'presence', list: [{ id, online: on }] }); };
   
   // Telefon numarasından ID bulma
+  // OTA güncelleme: POST gövdesini (küçük JSON) okur; bozuk isteklerde null döner.
+  const readBody = (req, maxBytes) => new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > maxBytes) { try { req.destroy(); } catch { /* kapatıldı */ } }
+    });
+    req.on('end', () => {
+      try { resolve(raw ? JSON.parse(raw) : {}); } catch { resolve(null); }
+    });
+  });
   const findUserIdByPhone = (phone) => {
     // Önce normalize edilmiş versiyonu dene
     const normalized = normalizePhoneNumber(phone);
@@ -98,12 +122,30 @@ function start(port, dbFile) {
     } catch { return false; }
   };
 
+  // OTA güncelleme: WebSocket yayını için wss hazır olunca oluşturulur.
+  const updates = new UpdateManager({
+    stateFile: updateStateFile(),
+    broadcast: (payload) => {
+      let count = 0;
+      for (const client of wss.clients) {
+        if (client.readyState === 1) {
+          try { client.send(JSON.stringify(payload)); count += 1; } catch { /* istemci koptu */ }
+        }
+      }
+      return count;
+    },
+  });
+
   const server = http.createServer((q, r) => {
     const cors = {
       'access-control-allow-origin': '*',
-      'access-control-allow-methods': 'GET,HEAD,OPTIONS',
+      'access-control-allow-methods': 'GET,HEAD,POST,OPTIONS',
       'access-control-allow-headers': '*',
       'cache-control': 'no-store',
+    };
+    const reply = (code, body) => {
+      r.writeHead(code, { ...cors, 'content-type': 'application/json; charset=utf-8' });
+      r.end(JSON.stringify(body));
     };
     if (q.method === 'OPTIONS') { r.writeHead(204, cors); r.end(); return; }
     if (q.url === '/health' || q.url === '/healthz') {
@@ -120,6 +162,25 @@ function start(port, dbFile) {
         queued: Object.values(db.queue).reduce((n, list) => n + list.length, 0),
         now: new Date().toISOString(),
       }));
+      return;
+    }
+    // OTA güncelleme: en güncel sürüm (env + disk + GitHub Releases yedeği).
+    if (q.url === '/api/update/latest') {
+      reply(200, { ok: true, update: updates.latest() });
+      return;
+    }
+    // OTA güncelleme: Uygulama Sahibi (ADMIN_KEY) yayınlar; bağlı WS istemcilerine app_update gönderir.
+    if (q.method === 'POST' && q.url === '/api/update/publish') {
+      void (async () => {
+        const body = await readBody(q, 64 * 1024);
+        if (!body) return reply(400, { ok: false, error: 'bad_request' });
+        const result = await updates.publish(body);
+        if (result.error) {
+          const status = result.error === 'unauthorized' ? 403 : (result.error === 'github_unavailable' ? 502 : 400);
+          return reply(status, { ok: false, error: result.error, detail: result.detail });
+        }
+        reply(200, { ok: true, update: result.update, broadcast: result.broadcast });
+      })();
       return;
     }
     r.writeHead(404, cors); r.end('');
@@ -482,12 +543,15 @@ function start(port, dbFile) {
   heartbeat.unref();
 
   server.listen(port, () => console.log('[tomkay] relay ' + RELAY_VERSION + ' listening on ' + port + ' health=/health'));
+  updates.startRefresh();
   return {
     server,
     wss,
+    updates,
     version: RELAY_VERSION,
     close: () => new Promise(r => {
       flush();
+      updates.stopRefresh();
       clearInterval(timer);
       clearInterval(heartbeat);
       wss.clients.forEach(c => c.terminate());

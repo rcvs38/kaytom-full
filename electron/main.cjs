@@ -364,8 +364,81 @@ ipcMain.handle('kaytom:relay:info', (event) => {
 })
 
 /* -------------------------------------------------------------------------- */
-/* Tomkay şifreli zarf rölesi — mesaj, teslim, yoklama ve arama sinyalleri      */
+/* OTA güncelleme — GitHub Releases'den yeni setup.exe indirilip çalıştırılır  */
 /* -------------------------------------------------------------------------- */
+const updateDirPath = () => path.join(app.getPath('userData'), 'updates')
+
+function sendUpdateProgress(received, total) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('kaytom:update:progress', { received, total })
+    }
+  } catch {
+    /* pencere kapalı */
+  }
+}
+
+function downloadToFile(url, target) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url)
+    const mod = parsed.protocol === 'https:' ? require('node:https') : require('node:http')
+    const request = mod.get(parsed, (response) => {
+      if (response.statusCode !== 200 && response.statusCode !== 206) {
+        reject(new Error('download_status_' + response.statusCode))
+        response.resume()
+        return
+      }
+      const total = Number(response.headers['content-length'] || 0)
+      const out = fs.createWriteStream(target)
+      let received = 0
+      response.on('data', (chunk) => {
+        received += chunk.length
+        sendUpdateProgress(received, total)
+      })
+      response.pipe(out)
+      out.on('finish', () => {
+        out.close()
+        sendUpdateProgress(received, total)
+        resolve(target)
+      })
+      out.on('error', reject)
+      response.on('error', reject)
+    })
+    request.setTimeout(30_000, () => request.destroy(new Error('download_timeout')))
+    request.on('error', reject)
+  })
+}
+
+function runUpdateInstaller(url) {
+  return new Promise((resolve) => {
+    void (async () => {
+      try {
+        const parsed = new URL(String(url || ''))
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return resolve(false)
+        fs.mkdirSync(updateDirPath(), { recursive: true })
+        const target = path.join(updateDirPath(), 'KAYTOM-Setup-guncel.exe')
+        await downloadToFile(parsed.href, target)
+        // NSIS kurulumunu başlat; kurulum tamamlandığında yeni sürüm hazır olur.
+        const child = spawn(target, [], { detached: true, stdio: 'ignore', windowsHide: false })
+        child.unref()
+        resolve(true)
+      } catch (error) {
+        console.warn('[KAYTOM] Güncelleme indirilemedi:', error?.message ?? error)
+        resolve(false)
+      }
+    })()
+  })
+}
+
+ipcMain.handle('kaytom:update:getVersion', (event) => {
+  if (!isTrustedSender(event)) return ''
+  return app.getVersion()
+})
+
+ipcMain.handle('kaytom:update:downloadAndRun', (event, url) => {
+  if (!isTrustedSender(event)) return false
+  return runUpdateInstaller(String(url || ''))
+})
 const TOMKAY_WS_PORT = Number(process.env.KAYTOM_TOMKAY_PORT || 18080)
 let tomkayHandle = null
 

@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Bell, Database, KeyRound, Laptop, MessageSquare, QrCode, ShieldCheck, SlidersHorizontal, UserCircle2, Lock } from 'lucide-react'
 import { useApp } from '../../../lib/AppContext'
+import { cachedCurrentVersion } from '../../../lib/appUpdate'
 import { primaryStore, useCompanionLink } from '../../../lib/kx/devices'
 import { Avatar } from '../../Avatar'
 import { NavRow, PageHeader } from '../ui'
@@ -27,7 +28,12 @@ export function SettingsHub({ onAdvanced, onQr, onAdmin, initialPage = null }: P
   const { t } = useTranslation()
   const { me, isAdmin, signOut } = useApp()
   const [page, setPage] = useState<SettingsPageId | null>(initialPage)
+  const [appVersion, setAppVersion] = useState('')
   const linked = primaryStore.use().linked.length
+
+  useEffect(() => {
+    void cachedCurrentVersion().then(setAppVersion).catch(() => undefined)
+  }, [])
   const companion = useCompanionLink()
   const back = () => setPage(null)
 
@@ -85,7 +91,7 @@ export function SettingsHub({ onAdvanced, onQr, onAdmin, initialPage = null }: P
               }}
             />
           </div>
-          <p className="pb-4 text-center text-[11px] text-muted">KAYTOM · {t('settings.version', { version: '1.0.0' })}</p>
+          <p className="pb-4 text-center text-[11px] text-muted">KAYTOM · {t('settings.version', { version: appVersion || '1.0.0' })}</p>
         </div>
       </div>
     </div>

@@ -13,6 +13,7 @@ import { ensureFirewall, getFirewallStatus, type FirewallStatus } from '../lib/f
 import { buildDiagnosticsReport } from '../lib/diagnostics'
 import { exportTextFile } from '../lib/share'
 import { getRelayInfo, getStoredRelayUrl, setStoredRelayUrl } from '../lib/signaling'
+import { cachedCurrentVersion } from '../lib/appUpdate'
 import type { Lang, ThemeMode } from '../lib/types'
 import { cn, readFileAsDataUrl } from '../lib/utils'
 import { Avatar } from './Avatar'
@@ -80,6 +81,11 @@ export function SettingsPanel({ open, onClose, onAdmin, onQr }: Props) {
   const [turnSharedKey, setTurnSharedKey] = useState(turnDefaults.sharedKey)
   const [stunUrls, setStunUrls] = useState(turnDefaults.stunUrls.join('\n'))
   const [firewall, setFirewall] = useState<FirewallStatus>({ supported: false, enabled: false, rule: '', port: 47832, state: 'unsupported' })
+  const [appVersion, setAppVersion] = useState('')
+
+  useEffect(() => {
+    void cachedCurrentVersion().then(setAppVersion).catch(() => undefined)
+  }, [])
 
   const applyTurnConfig = (config: TurnUserConfig) => {
     setTurnUrls(config.urls.join('\n'))
@@ -805,7 +811,7 @@ export function SettingsPanel({ open, onClose, onAdmin, onQr }: Props) {
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-gradient font-black text-white">K</div>
           <div className="flex-1">
             <p className="text-sm font-bold">{t('common.appName')}</p>
-            <p className="text-xs text-muted">{t('settings.version', { version: '1.0.0' })}</p>
+            <p className="text-xs text-muted">{t('settings.version', { version: appVersion || '1.0.0' })}</p>
           </div>
           <span className="rounded-full bg-brand/10 px-2.5 py-1 text-[10px] font-semibold text-brand">
             KAYTOM

@@ -20,6 +20,14 @@ contextBridge.exposeInMainWorld('kaytomTomkay', {
   info: () => ipcRenderer.invoke('kaytom:tomkay:info'),
 })
 
+contextBridge.exposeInMainWorld('kaytomAppUpdate', {
+  getVersion: () => ipcRenderer.invoke('kaytom:update:getVersion'),
+  downloadAndRun: (url) => ipcRenderer.invoke('kaytom:update:downloadAndRun', url),
+  onProgress: (callback) => {
+    ipcRenderer.on('kaytom:update:progress', (_event, value) => callback(value))
+  },
+})
+
 contextBridge.exposeInMainWorld('kaytomFirewall', {
   status: () => ipcRenderer.invoke('kaytom:firewall:status'),
   ensure: () => ipcRenderer.invoke('kaytom:firewall:ensure'),

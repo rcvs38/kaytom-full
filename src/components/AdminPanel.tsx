@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ShieldCheck, Users } from 'lucide-react'
+import { ShieldCheck, Users, Rocket, RefreshCw } from 'lucide-react'
 import { LANGUAGES } from '../i18n'
 import { useApp } from '../lib/AppContext'
+import { updateApiBase, type AppUpdateInfo } from '../lib/appUpdate'
 import { FILE_TYPE_GROUPS, normalizeSettings } from '../lib/settings'
 import type { AppSettings, Lang } from '../lib/types'
 import { cn } from '../lib/utils'
@@ -15,7 +16,7 @@ interface Props {
   onClose: () => void
 }
 
-type Tab = 'general' | 'users' | 'content' | 'calls' | 'security'
+type Tab = 'general' | 'users' | 'content' | 'calls' | 'security' | 'updates'
 
 export function AdminPanel({ open, onClose }: Props) {
   const { t } = useTranslation()
@@ -24,6 +25,104 @@ export function AdminPanel({ open, onClose }: Props) {
   const [draft, setDraft] = useState<AppSettings>(() => normalizeSettings(settings))
   const [tab, setTab] = useState<Tab>('general')
   const [saving, setSaving] = useState(false)
+
+  // Uygulama Güncelleme Yönetimi durumu
+  const [published, setPublished] = useState<AppUpdateInfo | null | undefined>(undefined)
+  const [preview, setPreview] = useState<AppUpdateInfo | null | undefined>(undefined)
+  const [ownerPin, setOwnerPin] = useState('')
+  const [notes, setNotes] = useState('')
+  const [mandatory, setMandatory] = useState(false)
+  const [publishing, setPublishing] = useState(false)
+
+  const refreshPublished = async () => {
+    try {
+      const response = await fetch(`${updateApiBase()}/api/update/latest`, { cache: 'no-store', credentials: 'omit' })
+      const data = await response.json()
+      setPublished(data?.update ?? null)
+    } catch {
+      setPublished(null)
+    }
+  }
+
+  const refreshPreview = async () => {
+    setPreview(undefined)
+    try {
+      const owner = import.meta.env.VITE_GITHUB_OWNER || 'rcvs38'
+      const repo = import.meta.env.VITE_GITHUB_REPO || 'kaytom-full'
+      const response = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases?per_page=6`, { cache: 'no-store' })
+      if (!response.ok) {
+        setPreview(null)
+        return
+      }
+      const releases = await response.json()
+      for (const release of releases || []) {
+        const assets = release.assets || []
+        const apk = assets.find((asset: any) => asset.name === 'KAYTOM-GUNCEL.apk' || /\.apk$/i.test(String(asset.name)))
+        if (!apk) continue
+        const tag = String(release.tag_name || '')
+        const version = tag.startsWith('v') ? tag.slice(1) : tag || release.name || ''
+        if (!version) continue
+        const exe = assets.find((asset: any) => /^KAYTOM-Setup-[0-9][^/]*\.exe$/i.test(String(asset.name)))
+        setPreview({
+          version,
+          buildCode: 0,
+          apkUrl: apk.browser_download_url || '',
+          exeUrl: exe?.browser_download_url || '',
+          notes: String(release.body || '').slice(0, 2000),
+          mandatory: false,
+          publishedAt: release.published_at || release.created_at || '',
+        })
+        return
+      }
+      setPreview(null)
+    } catch {
+      setPreview(null)
+    }
+  }
+
+  const publishFromGitHub = async () => {
+    if (!preview) return
+    if (!ownerPin.trim()) {
+      show(t('admin.updatePinRequired'), 'error')
+      return
+    }
+    setPublishing(true)
+    try {
+      const response = await fetch(`${updateApiBase()}/api/update/publish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          key: ownerPin.trim(),
+          source: 'manual',
+          version: preview.version,
+          apkUrl: preview.apkUrl,
+          exeUrl: preview.exeUrl,
+          notes: notes.trim(),
+          mandatory,
+        }),
+      })
+      const data = await response.json()
+      if (!data?.ok) {
+        show(t('admin.updateFailed'), 'error')
+        return
+      }
+      show(t('admin.updatePublished', { version: data.update?.version ?? preview.version }))
+      setPublished(data.update)
+      setNotes('')
+      setMandatory(false)
+    } catch {
+      show(t('admin.updateFailed'), 'error')
+    } finally {
+      setPublishing(false)
+    }
+  }
+
+  useEffect(() => {
+    if (open && tab === 'updates') {
+      void refreshPublished()
+      void refreshPreview()
+    }
+  }, [open, tab])
 
   useEffect(() => {
     if (open) setDraft(normalizeSettings(settings))
@@ -52,6 +151,7 @@ export function AdminPanel({ open, onClose }: Props) {
     { id: 'content', label: t('admin.tabContent') },
     { id: 'calls', label: t('admin.tabCalls') },
     { id: 'security', label: t('admin.tabSecurity') },
+    { id: 'updates', label: t('admin.tabUpdates') },
   ]
 
   return (
@@ -68,7 +168,7 @@ export function AdminPanel({ open, onClose }: Props) {
       }
     >
       <p className="mb-4 text-xs leading-5 text-muted">{t('admin.subtitle')}</p>
-      <div className="mb-5 grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+      <div className="mb-5 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
         {tabs.map((item) => (
           <button
             key={item.id}
@@ -206,6 +306,90 @@ export function AdminPanel({ open, onClose }: Props) {
           <NumberField label={t('admin.minPasswordLength')} value={draft.minPasswordLength} min={4} max={32} onChange={(value) => patch('minPasswordLength', value)} />
           <p className="rounded-xl bg-hoverbg p-3 text-xs leading-5 text-muted">{t('admin.securityNote')}</p>
         </Group>
+      )}
+
+      {tab === 'updates' && (
+        <div className="space-y-4">
+          <Group title={t('admin.updateTitle')}>
+            <p className="mb-3 flex items-center gap-2 rounded-xl bg-brand/5 p-3 text-xs leading-5 text-muted">
+              <Rocket className="h-4 w-4 shrink-0 text-brand" />
+              {t('admin.updateDescription')}
+            </p>
+
+            <Labeled label={t('admin.updateCurrent')}>
+              {published === undefined ? (
+                <p className="text-sm text-muted">{t('common.loading')}</p>
+              ) : published ? (
+                <div className="rounded-xl border border-line bg-hoverbg/50 p-3">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-lg bg-brand px-2 py-1 text-[11px] font-bold text-white">{t('update.version', { version: published.version })}</span>
+                    <span className="text-[10px] text-muted">{t('admin.updateBuildCode', { buildCode: published.buildCode })}</span>
+                    {published.mandatory && <span className="rounded-full bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-500">forced</span>}
+                  </div>
+                  {published.publishedAt && (
+                    <p className="mt-1 text-[11px] text-muted">{t('admin.updatePublishedAt', { publishedAt: new Date(published.publishedAt).toLocaleString() })}</p>
+                  )}
+                  <div className="mt-1.5 flex gap-2 text-[11px]">
+                    {published.apkUrl && <a className="text-brand underline" href={published.apkUrl} target="_blank" rel="noreferrer">{t('admin.updateApk')}</a>}
+                    {published.exeUrl && <a className="text-brand underline" href={published.exeUrl} target="_blank" rel="noreferrer">{t('admin.updateExe')}</a>}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-sm text-muted">{t('admin.updateNone')}</p>
+              )}
+            </Labeled>
+
+            <Labeled label={t('admin.updatePreviewTitle')}>
+              {preview === undefined ? (
+                <p className="text-sm text-muted">{t('admin.updateFetching')}</p>
+              ) : preview ? (
+                <div className="rounded-xl border border-brand/30 bg-brand/5 p-3">
+                  <div className="flex items-center gap-2">
+                    <RefreshCw className="h-4 w-4 shrink-0 text-brand" />
+                    <span className="rounded-lg bg-brand px-2 py-1 text-[11px] font-bold text-white">{t('update.version', { version: preview.version })}</span>
+                  </div>
+                  <div className="mt-1.5 flex gap-2 text-[11px]">
+                    {preview.apkUrl && <a className="text-brand underline" href={preview.apkUrl} target="_blank" rel="noreferrer">{t('admin.updateApk')}</a>}
+                    {preview.exeUrl && <a className="text-brand underline" href={preview.exeUrl} target="_blank" rel="noreferrer">{t('admin.updateExe')}</a>}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-sm text-muted">{t('admin.updateGitHubNotFound')}</p>
+              )}
+            </Labeled>
+
+            <button type="button" className="btn-ghost w-full border border-brand/40 text-brand" onClick={() => void refreshPreview()}>
+              <RefreshCw className="h-4 w-4" />
+              {t('admin.updateFetch')}
+            </button>
+
+            <Labeled label={t('admin.updateOwnerPin')}>
+              <input
+                className="input"
+                type="password"
+                autoComplete="off"
+                value={ownerPin}
+                onChange={(event) => setOwnerPin(event.target.value)}
+              />
+            </Labeled>
+
+            <Labeled label={t('admin.updateNotes')}>
+              <textarea className="input min-h-[64px] resize-none" value={notes} onChange={(event) => setNotes(event.target.value)} />
+            </Labeled>
+
+            <Toggle label={t('admin.updateMandatory')} enabled={mandatory} onChange={(value) => setMandatory(value)} />
+
+            <button
+              type="button"
+              disabled={!preview || publishing}
+              onClick={() => void publishFromGitHub()}
+              className="btn-primary w-full disabled:opacity-50"
+            >
+              <Rocket className="h-4 w-4" />
+              {publishing ? t('admin.updatePublishing') : t('admin.updatePublish')}
+            </button>
+          </Group>
+        </div>
       )}
     </Modal>
   )

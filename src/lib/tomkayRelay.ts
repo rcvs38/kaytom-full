@@ -440,6 +440,12 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
     return
   }
 
+  // Canlı OTA sinyali: sunucudan tüm kullanıcılara yayınlanan yeni sürüm.
+  if (message?.t === 'app_update') {
+    void import('./appUpdate').then((m) => m.consumeIncomingAppUpdate(message))
+    return
+  }
+
   if (message?.t === 'msg' && identity) {
     const from = String(message.from ?? '')
     const peer = peers.get(from) ?? (await lookupTomkayPeer(from))
