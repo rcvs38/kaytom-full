@@ -1518,11 +1518,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
           // (küçük dosya) ya da parçalı aktarım (büyük dosya) ile taşınır.
           let payloadAttachment = attachment
           let fileTotal = 0
-          if (attachment && outgoingBlob && backendKind === 'local') {
+          // Medya içeriği her zaman taşınmalı: küçük dosyalar inline veri URL'si,
+          // büyük dosyalar parçalı `file_chunk` aktarımı ile gider. `backendKind`
+          // ayrımı kaldırıldı çünkü hem supabase hem local backend'de alıcının
+          // içeriğe erişebilmesi için gerçek baytların zarfın içinde gitmesi gerekir.
+          if (attachment && outgoingBlob) {
             if (outgoingBlob.size <= INLINE_FILE_LIMIT_BYTES) {
               try {
                 const dataUrl = await readFileAsDataUrl(outgoingBlob)
-                if (dataUrl.length < 70_000) payloadAttachment = { ...attachment, url: dataUrl }
+                if (dataUrl.length < 700_000) payloadAttachment = { ...attachment, url: dataUrl }
               } catch {
                 /* veri URL'si üretilemezse parçalı yola düşülür */
               }
