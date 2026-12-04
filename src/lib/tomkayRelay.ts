@@ -186,13 +186,27 @@ export function normalizeTomkayServerUrl(value: string): string {
   }
 }
 
-/** Build sırasında .env'den gömülen varsayılan bulut rölesi. */
+/** Build sırasında .env'den gömülen varsayılan bulut rölesi. 
+ * Varsayılan olarak canlı Render sunucusuna bağlanır.
+ */
 export function defaultTomkayServerUrl(): string {
   try {
-    const value = String((import.meta.env as Record<string, unknown>).VITE_TOMKAY_RELAY_URL ?? '')
-    return normalizeTomkayServerUrl(value)
+    // 1. Önce environment'dan al
+    const envValue = String((import.meta.env as Record<string, unknown>).VITE_TOMKAY_RELAY_URL ?? '')
+    const normalizedEnv = normalizeTomkayServerUrl(envValue)
+    
+    // 2. Environment boşsa, doğrudan canlı sunucu URL'sini döndür
+    if (normalizedEnv) {
+      return normalizedEnv
+    }
+    
+    // 3. Varsayılan canlı Render sunucusu
+    const defaultLiveUrl = 'wss://kaytom-tomkay-relay.onrender.com'
+    console.info('[tomkay] Varsayılan canlı sunucu kullanılıyor:', defaultLiveUrl)
+    return normalizeTomkayServerUrl(defaultLiveUrl)
   } catch {
-    return ''
+    // Fallback olarak canlı sunucu
+    return normalizeTomkayServerUrl('wss://kaytom-tomkay-relay.onrender.com')
   }
 }
 
@@ -764,6 +778,15 @@ export async function lookupTomkayPeer(id: string): Promise<TomkayPeer | null> {
   const peer: TomkayPeer = { id, edPub: String(response.edPub), xPub: String(response.xPub) }
   peers.set(id, peer)
   return peer
+}
+
+export async function registerPhoneNumber(phone: string, deviceId: string): Promise<boolean> {
+  try {
+    const response = await request({ t: 'phone-register', phone, deviceId })
+    return response?.t === 'phone-registered'
+  } catch {
+    return false
+  }
 }
 
 export async function lookupTomkayPeers(ids: string[]): Promise<TomkayPeer[]> {

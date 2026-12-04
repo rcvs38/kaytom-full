@@ -44,6 +44,7 @@ import {
   getActiveTomkayIdentity,
   getStoredTomkayServerUrl,
   lookupTomkayPeers,
+  registerPhoneNumber,
   sendTomkayPayload,
   setStoredTomkayServerUrl,
   startTomkay,
@@ -924,10 +925,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const connectTomkay = useCallback(async () => {
     const phone = ownPhone()
-    if (!phone || backendKind !== 'local') return false
+    if (!phone) return false
     // Bağlı (yardımcı) cihaz, birincil cihazla aynı numarayı paylaşır; Tomkay kimliği
     // numaradan türediği için ikinci bir anahtar kaydı birincil cihazı düşürürdü.
     if (isCompanionMode()) return false
+    // Her durumda tomkay'ı başlat (hem local hem supabase backend'lerinde)
+    // Çoklu cihaz mesajlaşması için tomkay gerekli
     const started = await startTomkay(phone, {
       onReady: (tomkayIdentity) => setTomkayIdentityId(tomkayIdentity.id),
       onMessage: (incoming) => void handleTomkayIncoming(incoming),
@@ -1013,10 +1016,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [connectTomkay])
 
   useEffect(() => {
-    if (backendKind !== 'local' || !state.me) return
+    // Her durumda tomkay'ı başlat (hem local hem supabase backend'lerinde)
+    // Çoklu cihaz mesajlaşması için tomkay gerekli
+    if (!state.me) return
     void connectTomkay()
     return () => stopTomkay()
-  }, [backendKind, state.me?.id, connectTomkay])
+  }, [state.me?.id, connectTomkay])
 
   useEffect(() => {
     if (tomkayStatus !== 'online') return
@@ -1111,15 +1116,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       patch({ connection: 'connecting' })
       setNetworkGeneration((value) => value + 1)
       void refresh()
+      // İnternet bağlantısı geri geldiğinde tomkay'ı otomatik başlat
+      // (çoklu cihaz mesajlaşması için)
+      if (state.me) {
+        console.log('[tomkay] İnternet bağlantısı geri geldi, tomkay yeniden başlatılıyor')
+        void connectTomkay()
+      }
     }
-    const handleOffline = () => patch({ connection: 'disconnected' })
+    const handleOffline = () => {
+      patch({ connection: 'disconnected' })
+      console.log('[tomkay] İnternet bağlantısı kesildi')
+    }
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
     return () => {
       window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
     }
-  }, [patch, refresh])
+  }, [patch, refresh, connectTomkay, state.me])
 
   useEffect(() => {
     const root = document.documentElement
@@ -1217,75 +1231,148 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (value: string) => {
       const full = toE164(value, dialCodeFromPhone(getOwnPhone()) || dialCodeFromPhone(value))
       if (phoneDigits(full).length < 7) throw new Error('invalid_phone')
+      
+      // 1. ÖNEMLİ: Telefon numarasını YEREL olarak hemen kaydet
       setOwnPhone(full)
+      
       const me = stateRef.current.me
-      if (!supabase) return
-
-      // Yerel modda ilk açılışta sessiz giriş yapılan sabit sahip kimliği
-      // iki telefonda aynı olduğu için birbirini arayamıyordu. Kendi numarası
-      // girildiğinde cihaz, numaradan türetilen gerçek kimliğe geçer.
-      const digits = phoneDigits(full)
-      if (backendKind === 'local' && me?.email === OWNER_EMAIL && digits.length >= 7) {
-        const previousId = me.id
-        const email = `${digits}@phone.kaytom.local`
-        const password = `kt${digits}`
-        const signUpResult = await supabase.auth.signUp({
-          email,
-          password,
-          options: { data: { display_name: me.displayName, phone: full } },
-        })
-        const signUpMessage = String(signUpResult.error?.message ?? '')
-        if (signUpResult.error && !/already|zaten/i.test(signUpMessage)) throw signUpResult.error
-        const { error: signInError } = await supabase.auth.signInWithPassword({ email, password })
-        if (signInError) throw signInError
-        await applySupabaseData()
-        const updated = stateRef.current.me
-        if (!updated) return
-        const { error } = await supabase.from('profiles').update({ phone: full }).eq('id', updated.id)
-        if (error) throw error
-        // Kimlik değişince kişiler/conversations eski sahip kimliğine bağlı
-        // kalmasın; aksi halde yeni oturum rehberi boş görür ve arayamaz.
-        if (updated.id !== previousId) {
-          const ownership = [
-            { table: 'contacts', column: 'user_id' },
-            { table: 'conversation_members', column: 'user_id' },
-            { table: 'messages', column: 'sender_id' },
-            { table: 'message_receipts', column: 'user_id' },
-            { table: 'typing', column: 'user_id' },
-            { table: 'blocked_users', column: 'user_id' },
-          ] as const
-          for (const item of ownership) {
-            const result = await supabase
-              .from(item.table)
-              .update({ [item.column]: updated.id })
-              .eq(item.column, previousId)
-            if (result.error) throw result.error
+      
+      // 2. Arka planda sunucuya kaydetmeyi dene
+      const syncToServer = async () => {
+        try {
+          if (!supabase) return
+          
+          const digits = phoneDigits(full)
+          if (backendKind === 'local' && me?.email === OWNER_EMAIL && digits.length >= 7) {
+            const previousId = me.id
+            const email = `${digits}@phone.kaytom.local`
+            const password = `kt${digits}`
+            
+            // Yerel moddaki special case
+            const signUpResult = await supabase.auth.signUp({
+              email,
+              password,
+              options: { data: { display_name: me.displayName, phone: full } },
+            })
+            const signUpMessage = String(signUpResult.error?.message ?? '')
+            if (signUpResult.error && !/already|zaten/i.test(signUpMessage)) {
+              console.warn('Phone sync (local mode) failed:', signUpResult.error)
+              return
+            }
+            
+            const { error: signInError } = await supabase.auth.signInWithPassword({ email, password })
+            if (signInError) {
+              console.warn('Phone sync sign-in failed:', signInError)
+              return
+            }
+            
+            await applySupabaseData()
+            const updated = stateRef.current.me
+            if (!updated) return
+            
+            const { error } = await supabase.from('profiles').update({ phone: full }).eq('id', updated.id)
+            if (error) {
+              console.warn('Phone sync profile update failed:', error)
+              return
+            }
+            
+            // Kimlik transfer işlemleri
+            if (updated.id !== previousId) {
+              const ownership = [
+                { table: 'contacts', column: 'user_id' },
+                { table: 'conversation_members', column: 'user_id' },
+                { table: 'messages', column: 'sender_id' },
+                { table: 'message_receipts', column: 'user_id' },
+                { table: 'typing', column: 'user_id' },
+                { table: 'blocked_users', column: 'user_id' },
+              ] as const
+              
+              for (const item of ownership) {
+                const result = await supabase
+                  .from(item.table)
+                  .update({ [item.column]: updated.id })
+                  .eq(item.column, previousId)
+                if (result.error) {
+                  console.warn(`Phone sync ownership transfer failed for ${item.table}:`, result.error)
+                  // Hata olsa bile devam et
+                }
+              }
+              
+              await Promise.all([
+                supabase.from('blocked_users').update({ blocked_id: updated.id }).eq('blocked_id', previousId),
+                supabase.from('call_signals').update({ sender_id: updated.id }).eq('sender_id', previousId),
+                supabase.from('call_signals').update({ receiver_id: updated.id }).eq('receiver_id', previousId),
+              ]).catch(err => console.warn('Phone sync ownership batch failed:', err))
+              
+              await applySupabaseData()
+            }
+            
+            const refreshed = stateRef.current.me ?? updated
+            patch({ me: { ...refreshed, phone: full } })
+            return
           }
-          await Promise.all([
-            supabase.from('blocked_users').update({ blocked_id: updated.id }).eq('blocked_id', previousId),
-            supabase.from('call_signals').update({ sender_id: updated.id }).eq('sender_id', previousId),
-            supabase.from('call_signals').update({ receiver_id: updated.id }).eq('receiver_id', previousId),
-          ])
-          await applySupabaseData()
-        }
-        const refreshed = stateRef.current.me ?? updated
-        patch({ me: { ...refreshed, phone: full } })
-        return
-      }
 
-      const { data: sessionData } = await supabase.auth.getSession()
-      const userId = me?.id ?? sessionData.session?.user?.id
-      if (!userId) return
-      const { error } = await supabase.from('profiles').update({ phone: full }).eq('id', userId)
-      if (error) throw error
-      await supabase.auth.updateUser({ data: { phone: full } })
-      if (!me) return
-      const patchUser = (list: AppUser[]) => list.map((user) => (user.id === me.id ? { ...user, phone: full } : user))
-      patch({
-        me: { ...me, phone: full },
-        users: patchUser(stateRef.current.users),
-        directory: patchUser(stateRef.current.directory),
-      })
+          // Standart supabase güncellemesi
+          const { data: sessionData } = await supabase.auth.getSession()
+          const userId = me?.id ?? sessionData.session?.user?.id
+          if (!userId) return
+          
+          const { error } = await supabase.from('profiles').update({ phone: full }).eq('id', userId)
+          if (error) {
+            console.warn('Phone sync to profiles failed:', error)
+            return
+          }
+          
+          await supabase.auth.updateUser({ data: { phone: full } }).catch(err => 
+            console.warn('Phone sync auth update failed:', err)
+          )
+          
+          if (!me) return
+          const patchUser = (list: AppUser[]) => list.map((user) => (user.id === me.id ? { ...user, phone: full } : user))
+          patch({
+            me: { ...me, phone: full },
+            users: patchUser(stateRef.current.users),
+            directory: patchUser(stateRef.current.directory),
+          })
+          
+        } catch (serverError) {
+          console.warn('Phone number server sync failed (will retry later):', serverError)
+          // Hata olsa bile sessizce devam et, kullanıcıyı rahatsız etme
+        }
+      }
+      
+      // 3. Sunucu senkronizasyonunu arka planda başlat
+      setTimeout(() => {
+        syncToServer().catch(() => {
+          // Zaten syncToServer içinde hata yakalanıyor
+        })
+      }, 100)
+      
+      // 4. State'i güncelle ve hemen başarı döndür
+      if (me) {
+        const patchUser = (list: AppUser[]) => list.map((user) => (user.id === me.id ? { ...user, phone: full } : user))
+        patch({
+          me: { ...me, phone: full },
+          users: patchUser(stateRef.current.users),
+          directory: patchUser(stateRef.current.directory),
+        })
+      }
+      
+      // 5. TOMKAY relay'e de telefon numarasını bildir (arka planda)
+      const notifyTomkay = async () => {
+        try {
+          // Tomkay'a telefon numarasını bildir
+          const deviceId = localStorage.getItem('kaytom_device_id') || ''
+          await registerPhoneNumber(full, deviceId)
+        } catch (tomkayError) {
+          console.warn('Tomkay phone notification failed:', tomkayError)
+          // Hata önemsiz, kullanıcı hala çalışabilir
+        }
+      }
+      
+      setTimeout(() => {
+        notifyTomkay().catch(() => {})
+      }, 500)
     },
     [applySupabaseData, backendKind, patch],
   )

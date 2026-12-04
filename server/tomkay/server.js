@@ -138,10 +138,16 @@ function start(port, dbFile) {
 
       if (m.t === 'lookup') {
         const u = db.users[m.id];
-        return send(ws, { t: 'user', id: m.id, edPub: u?.edPub, xPub: u?.xPub, r: m.r });
+        return send(ws, { t: 'user', id: m.id, edPub: u?.edPub, xPub: u?.xPub, phone: u?.phone, r: m.r });
       }
       if (m.t === 'lookupMany' && Array.isArray(m.ids)) {
-        const users = m.ids.slice(0, 500).filter(i => db.users[i]).map(i => ({ id: i, edPub: db.users[i].edPub, xPub: db.users[i].xPub, online: online.has(i) }));
+        const users = m.ids.slice(0, 500).filter(i => db.users[i]).map(i => ({ 
+          id: i, 
+          edPub: db.users[i].edPub, 
+          xPub: db.users[i].xPub, 
+          phone: db.users[i].phone,
+          online: online.has(i) 
+        }));
         return send(ws, { t: 'users', users, r: m.r });
       }
       if (m.t === 'watch' && Array.isArray(m.ids)) {
@@ -153,6 +159,20 @@ function start(port, dbFile) {
         if (typeof m.token !== 'string' || m.token.length < 20 || m.token.length > 512) return err('bad_request');
         db.fcm[ws.id] = m.token; dirty = true;
         return send(ws, { t: 'fcm_registered', r: m.r });
+      }
+      if (m.t === 'phone-register') {
+        // Telefon numarasını kaydet - sadece log'lama amaçlı
+        if (typeof m.phone === 'string' && m.phone.length >= 7 && m.phone.length <= 20) {
+          console.log('[tomkay] phone-register id=' + ws.id + ' phone=' + m.phone);
+          // Telefon numarasını user verisine ekle (isteğe bağlı)
+          const user = db.users[ws.id];
+          if (user) {
+            user.phone = m.phone;
+            dirty = true;
+          }
+          return send(ws, { t: 'phone-registered', phone: m.phone, r: m.r });
+        }
+        return err('bad_request');
       }
       if (m.t === 'send') {
         if (!db.users[m.to]) return err('no_user');

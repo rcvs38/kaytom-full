@@ -11,6 +11,14 @@ import android.webkit.PermissionRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 
+// Push Notifications için
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Notification;
+import android.net.Uri;
+import android.media.AudioAttributes;
+import android.content.ContentResolver;
+
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.ContextCompat;
@@ -48,6 +56,9 @@ public class MainActivity extends BridgeActivity {
             WebView.setWebContentsDebuggingEnabled(true);
             Log.i(TAG, "WebView remote debugging enabled (debug build)");
         }
+        
+        // Arama için yüksek öncelikli bildirim kanalı oluştur (Android 8.0+)
+        createCallNotificationChannel();
         // Capacitor eklentileri Bridge olusturulmadan once kaydedilir; cap sync
         // capacitor.plugins.json dosyasini yeniden urettigi icin yerel eklentiyi
         // burada register etmek zorunludur.
@@ -158,5 +169,67 @@ public class MainActivity extends BridgeActivity {
 
     private boolean isGranted(String permission) {
         return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED;
+    }
+    
+    /**
+     * Arama için yüksek öncelikli bildirim kanalı oluşturur.
+     * Bu kanal FULL_SCREEN_INTENT ve yüksek öncelikli ses ile arama bildirimleri için kullanılır.
+     */
+    private void createCallNotificationChannel() {
+        // Android 8.0 (Oreo) ve üstü için notification channel gerekli
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager notificationManager = getSystemService(NotificationManager.class);
+            if (notificationManager == null) {
+                Log.w(TAG, "NotificationManager null, channel oluşturulamadı");
+                return;
+            }
+            
+            // Arama kanalı zaten var mı kontrol et
+            NotificationChannel existingChannel = notificationManager.getNotificationChannel("kaytom_call_channel");
+            if (existingChannel != null) {
+                Log.i(TAG, "Arama bildirim kanalı zaten mevcut");
+                return;
+            }
+            
+            try {
+                // Yüksek öncelikli arama kanalı oluştur
+                NotificationChannel callChannel = new NotificationChannel(
+                    "kaytom_call_channel",
+                    "KAYTOM Aramaları",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                
+                // Kanal ayarları
+                callChannel.setDescription("Gelen sesli/görüntülü arama bildirimleri");
+                callChannel.enableLights(true);
+                callChannel.enableVibration(true);
+                callChannel.setLightColor(0xFF00B4D8); // KAYTOM mavi rengi
+                callChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                
+                // FULL_SCREEN_INTENT izni - ekran kapalıyken/kilitliyken tam ekran bildirim
+                callChannel.setAllowBubbles(false);
+                
+                // Varsayılan ses (opsiyonel, sistem varsayılanını kullanır)
+                // callChannel.setSound(Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/" + R.raw.call_sound), null);
+                
+                // Ses özellikleri
+                AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .build();
+                // callChannel.setSound(Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/" + R.raw.call_sound), audioAttributes);
+                
+                // Bildirim önceliği
+                callChannel.setImportance(NotificationManager.IMPORTANCE_HIGH);
+                callChannel.setBypassDnd(true); // Rahatsız etme modunu atla
+                
+                // Kanalı oluştur
+                notificationManager.createNotificationChannel(callChannel);
+                Log.i(TAG, "Arama bildirim kanalı oluşturuldu: kaytom_call_channel");
+                
+            } catch (Exception e) {
+                Log.e(TAG, "Arama bildirim kanalı oluşturma hatası", e);
+            }
+        }
     }
 }
