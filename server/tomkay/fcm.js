@@ -199,23 +199,31 @@ async function sendOne(token, data) {
 }
 
 async function push(tokens, hint, from) {
-  if (!enabled || !Array.isArray(tokens) || tokens.length === 0) return 0;
+  if (!enabled || !Array.isArray(tokens) || tokens.length === 0) return { sent: 0, ok: false, results: [] };
   const data = cleanHint(hint);
-  if (!data) return 0;
+  if (!data) return { sent: 0, ok: false, results: [] };
   // FCM v1 "from" ayrılmış anahtardır; veri mesajında kullanılamaz. Arayan
   // kimliğini güvenli "caller" başlığında taşırız.
   data.caller = String(from || data.caller || '').slice(0, 64);
   let sent = 0;
+  const results = [];
+  const mask = (token) => (typeof token === 'string' && token.length > 16 ? token.slice(0, 10) + '…' + token.slice(-4) : '—');
   for (const token of tokens.slice(0, 5)) {
     if (typeof token !== 'string' || token.length < 20 || token.length > 512) continue;
+    const entry = { masked: mask(token), ok: false };
     try {
       await sendOne(token, data);
       sent += 1;
-    } catch {
+      entry.ok = true;
+      entry.status = 200;
+    } catch (error) {
       // tek bir cihazın hatası diğerlerini engellemez
+      entry.status = Number(String(error.message || '').replace(/^fcm_send_/, '')) || 0;
+      entry.error = String(error.message || error || 'fcm_send_error');
     }
+    results.push(entry);
   }
-  return sent;
+  return { sent, ok: sent > 0, results };
 }
 
 module.exports = { enabled, push };

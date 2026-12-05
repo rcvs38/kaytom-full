@@ -73,7 +73,7 @@ function looksLikePhone(value) {
 }
 // /health yanitinda gorunur: Render'daki canli sunucunun hangi surumu
 // calistirdigini tek istekle dogrulamak icin artirilir.
-const RELAY_VERSION = '2026-12-04.8';
+const RELAY_VERSION = '2026-12-05.1';
 const PROTOCOL = 1;
 const STARTED_AT = Date.now();
 
@@ -145,6 +145,30 @@ function start(port, dbFile) {
   let dirty = false;
   const flush = () => { if (dirty) { fs.writeFileSync(dbFile + '.tmp', JSON.stringify(db)); fs.renameSync(dbFile + '.tmp', dbFile); dirty = false; } };
   const timer = setInterval(flush, 1000); timer.unref();
+
+  // Canlı teşhis: çağrı/FCM/telefon-kayıt olaylarını maskelemiş token'larla kısa
+  // bir halkada tutar; Uygulama Sahibi /api/admin/diag/events ile okur. Tam
+  // token veya özel anahtar ASLA buraya yazılmaz.
+  const recentDiag = [];
+  const DIAG_MAX = 300;
+  const maskToken = (t) => (typeof t === 'string' && t.length > 16 ? t.slice(0, 10) + '…' + t.slice(-4) : '—');
+  const diagRecord = (ev, fields) => {
+    recentDiag.push({ at: Date.now(), ev, ...fields });
+    if (recentDiag.length > DIAG_MAX) recentDiag.splice(0, recentDiag.length - DIAG_MAX);
+  };
+  // FCM push sözünü bekleyip sonucu halkaya yazar (asenkron, bloğu tutmaz).
+  const recordPushOutcome = (toId, pushPromise) => {
+    if (!pushPromise || typeof pushPromise.then !== 'function') return;
+    pushPromise.then((res) => {
+      const results = Array.isArray(res?.results) ? res.results : [];
+      diagRecord('fcm_push_outcome', {
+        to: toId,
+        sent: res?.sent ?? 0,
+        ok: Boolean(res?.ok),
+        results,
+      });
+    }).catch(() => { /* push sözü asla reddetmez */ });
+  };
 
   // ÇOKLU CİHAZ: online Map<id, Set<ws>> — aynı kimliğe bağlı tüm aktif oturumlar.
   const online = new Map(), watchers = new Map();
@@ -327,6 +351,50 @@ function start(port, dbFile) {
             memoryMb: Math.round((process.memoryUsage?.()?.heapUsed || 0) / 1024 / 1024),
             now: new Date().toISOString(),
           });
+        }
+
+        // ---------- CANLI TEŞHİS (Uygulama Sahibi) ----------
+        // Hedef telefonun kaydı, çevrimiçi oturumu ve FCM token durumunu döner.
+        if (method === 'GET' && path === '/api/admin/diag/phone') {
+          if (!authed(true)) return;
+          const phoneParam = String(url.searchParams.get('phone') || '').trim();
+          const p = normalizePhoneNumber(phoneParam) || '';
+          const resolvedId = p ? findUserIdByPhone(p) : null;
+          const user = resolvedId ? db.users[resolvedId] : null;
+          const fcmToken = resolvedId ? String(db.fcm[resolvedId] || '') : '';
+          const matches = [];
+          for (const [key, id] of Object.entries(db.phoneToId)) {
+            if (p && normalizePhoneNumber(key) === p) matches.push({ key, id });
+          }
+          // Eşleşmeyi farklı yazımda arayan kullanıcı kayıtları (user.phone alanı)
+          const userPhoneHits = p
+            ? Object.entries(db.users).filter(([, u]) => u && u.phone && normalizePhoneNumber(u.phone) === p).map(([id, u]) => ({ id, phone: u.phone }))
+            : [];
+          return reply(200, {
+            ok: true,
+            query: phoneParam,
+            normalized: p || '',
+            resolvedUserId: resolvedId || null,
+            userExists: Boolean(user),
+            onlineSessions: resolvedId ? aliveSockets(resolvedId).length : 0,
+            hasFcmToken: Boolean(fcmToken),
+            fcmTokenMasked: maskToken(fcmToken),
+            phoneToIdMatches: matches,
+            userPhoneHits,
+            totalPhoneToId: Object.keys(db.phoneToId).length,
+            totalFcm: Object.keys(db.fcm).length,
+            totalUsers: Object.keys(db.users).length,
+            // Yöneticiye tam görünüm: tüm eşleme anahtarları, kimliği olanlar ve FCM token'lı kimlikler
+            phoneToIdKeys: Object.keys(db.phoneToId),
+            userIds: Object.keys(db.users),
+            fcmIds: Object.keys(db.fcm),
+          });
+        }
+
+        // Son teşhis olayları (token'lar maskelidir)
+        if (method === 'GET' && path === '/api/admin/diag/events') {
+          if (!authed(true)) return;
+          return reply(200, { ok: true, count: recentDiag.length, events: recentDiag.slice(-120) });
         }
 
         // VIP listesi (okuma)
@@ -612,6 +680,7 @@ function start(port, dbFile) {
       if (m.t === 'fcm') {
         if (typeof m.token !== 'string' || m.token.length < 20 || m.token.length > 512) return err('bad_request');
         db.fcm[ws.id] = m.token; dirty = true;
+        diagRecord('fcm_register', { id: ws.id, token: maskToken(m.token) });
         return send(ws, { t: 'fcm_registered', r: m.r });
       }
       if (m.t === 'phone-register') {
@@ -659,6 +728,7 @@ function start(port, dbFile) {
             dirty = true;
 
             console.log('[tomkay] phone mapping added: ' + normalized + ' -> ' + ws.id);
+            diagRecord('phone_register', { id: ws.id, phone: normalized, deviceId: String(m.deviceId || '').slice(0, 60), platform: m.platform || 'unknown' });
             return send(ws, { t: 'phone-registered', phone: normalized, vip: isVip(normalized), r: m.r });
           }
         }
@@ -740,10 +810,35 @@ function start(port, dbFile) {
             body: 'You have a new message',
             data: { mid: it.mid, from: ws.id, conversationId: String(hintIn.conversationId || '').slice(0, 80) },
           };
-          void fcm.push([fcmToken], hint, ws.id);
+          const pushPromise = fcm.push([fcmToken], hint, ws.id);
           console.log('[tomkay] FCM push sent to: ' + receiverId + ' kind=' + (isCall ? 'call' : 'message') + ' online=' + (receivers.length > 0));
+          if (isCall) {
+            diagRecord('call_signal', {
+              from: ws.id,
+              to: receiverId,
+              originalTo: String(m.to || ''),
+              mid: it.mid,
+              type: hintIn.callKind === 'video' ? 'video' : 'audio',
+              deliveredInstant: receivers.length > 0,
+              fcmTokenPresent: true,
+              token: maskToken(fcmToken),
+            });
+            recordPushOutcome(receiverId, pushPromise);
+          }
         } else if (receivers.length === 0) {
           console.log('[tomkay] No FCM token for offline user: ' + receiverId);
+          if (isCall) {
+            diagRecord('call_signal', {
+              from: ws.id,
+              to: receiverId,
+              originalTo: String(m.to || ''),
+              mid: it.mid,
+              type: hintIn.callKind === 'video' ? 'video' : 'audio',
+              deliveredInstant: false,
+              fcmTokenPresent: false,
+              notOnline: true,
+            });
+          }
         }
 
         return send(ws, {
@@ -803,21 +898,46 @@ function start(port, dbFile) {
         if (fcmToken) {
           const hint = {
             type: 'call',
+            kind: 'call',
             from: ws.id,
             priority: 'high',
             title: 'Incoming ' + (callData.type === 'video' ? 'Video' : 'Voice') + ' Call',
-            body: 'Call from ' + ws.id.substring(0, 8) + '...',
+            body: 'Incoming ' + (callData.type === 'video' ? 'video' : 'voice') + ' call from ' + ws.id.substring(0, 8) + '...',
+            callId,
+            callType: callData.type,
+            fullScreenIntent: true,
             data: {
               callId,
               from: ws.id,
               callType: callData.type,
               sdp: callData.sdp,
-              fullScreenIntent: true,
-              timestamp: Date.now()
-            }
+              fullScreenIntent: 'true',
+              timestamp: Date.now(),
+            },
           };
-          void fcm.push([fcmToken], hint, ws.id);
+          const pushPromise = fcm.push([fcmToken], hint, ws.id);
           console.log('[tomkay] FCM call push sent to: ' + receiverId);
+          diagRecord('call_start', {
+            from: ws.id,
+            to: receiverId,
+            originalTo: String(m.to || ''),
+            callId,
+            type: callData.type,
+            deliveredInstant: receivers.length > 0,
+            fcmTokenPresent: true,
+            token: maskToken(fcmToken),
+          });
+          recordPushOutcome(receiverId, pushPromise);
+        } else {
+          diagRecord('call_start', {
+            from: ws.id,
+            to: receiverId,
+            originalTo: String(m.to || ''),
+            callId,
+            type: callData.type,
+            deliveredInstant: receivers.length > 0,
+            fcmTokenPresent: false,
+          });
         }
 
         return send(ws, {

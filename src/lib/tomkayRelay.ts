@@ -130,6 +130,8 @@ let lastWakeAt = 0
 let inboundFrameCount = 0
 let lastSocketOpenedAt = 0
 let startedPhone = ''
+let selfRelayPhone = ''
+let pendingDeviceId = ''
 const MAX_OUTBOUND = 50
 /**
  * `id_taken`: sunucu bu kimliği başka bir anahtar çiftiyle kayıtlı tutuyor
@@ -473,6 +475,7 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
       send({ t: 'watch', ids: [...watchIds].slice(0, 500) })
     }
     if (fcmToken) send({ t: 'fcm', token: fcmToken })
+    if (selfRelayPhone) sendRelayPhoneRegister()
     void flushOutbound()
     handlers.onReady?.(identity!)
     return
@@ -793,6 +796,45 @@ export function registerFcmToken(token: string): void {
   send({ t: 'fcm', token })
 }
 
+function relayDeviceId(): string {
+  try {
+    return String(localStorage.getItem('kaytom_device_id_v1') || localStorage.getItem('kaytom_device_id') || '').trim()
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Bu cihazın telefon numarasını sunucuya bildirir; sunucu phone->kimlik
+ * eşlemesini kurar (çağrı/mesaj adresleme buna dayanır). Soket her aşamada
+ * (auth sonrası 'ready') otomatik yeniden gönderilir, böylece kurulum sırasında
+ * soket hazır değilken kaybolan kayıt bir sonraki bağlantıda onarılır.
+ */
+export function registerPhoneNumber(phone: string, deviceId: string): Promise<boolean> {
+  const normalized = canonicalPhone(phone) || phone
+  if (!normalized) return Promise.resolve(false)
+  selfRelayPhone = normalized
+  pendingDeviceId = String(deviceId || '')
+  if (socket?.readyState === WebSocket.OPEN && status === 'online') {
+    return request({ t: 'phone-register', phone: normalized, deviceId: pendingDeviceId, platform: detectPlatform() }).then((response) => {
+      const ok = response?.t === 'phone-registered'
+      emitDiagnostic('phone_register', {
+        response: ok ? 'ok' : String(response?.t ?? response?.code ?? 'no_response'),
+      })
+      return ok
+    })
+  }
+  // Soket henüz 'ready' değil: 'ready' kolları sendRelayPhoneRegister ile tekrar dener.
+  emitDiagnostic('phone_register', { response: 'queued_for_ready' })
+  return Promise.resolve(false)
+}
+
+/** Kimliği doğrulanmış ve hazır sokette kendi telefonunu idempotent gönderir. */
+function sendRelayPhoneRegister(): void {
+  if (!selfRelayPhone || socket?.readyState !== WebSocket.OPEN || status !== 'online') return
+  send({ t: 'phone-register', phone: selfRelayPhone, deviceId: pendingDeviceId || relayDeviceId(), platform: detectPlatform() })
+}
+
 export async function startTomkay(phone: string, nextHandlers: TomkayHandlers = {}): Promise<boolean> {
   const url = await resolveTomkayServerUrl()
   if (!url) return false
@@ -811,6 +853,8 @@ export async function startTomkay(phone: string, nextHandlers: TomkayHandlers = 
   stopped = false
   identity = await loadTomkayIdentity(phone)
   startedPhone = canonical
+  selfRelayPhone = canonical
+  pendingDeviceId = pendingDeviceId || ''
   await connect()
   return true
 }
@@ -868,15 +912,6 @@ export async function lookupTomkayPeer(idOrPhone: string): Promise<TomkayPeer | 
   return peer
 }
 
-export async function registerPhoneNumber(phone: string, deviceId: string): Promise<boolean> {
-  try {
-    const response = await request({ t: 'phone-register', phone, deviceId, platform: detectPlatform() })
-    return response?.t === 'phone-registered'
-  } catch {
-    return false
-  }
-}
-
 function cacheTomkayPeer(raw: Partial<TomkayPeer> & { id?: unknown; edPub?: unknown; xPub?: unknown; phone?: unknown; originalLookup?: unknown }): TomkayPeer | null {
   if (!raw?.id || !raw.xPub || !raw.edPub) return null
   const peer: TomkayPeer = {
@@ -895,6 +930,24 @@ export async function lookupTomkayPeers(ids: string[]): Promise<TomkayPeer[]> {
   const normalized = Array.from(new Set(ids.map((id) => normalizeTomkayTarget(id)).filter(Boolean))).slice(0, 500)
   const phoneLookups = normalized.filter((id) => isPhoneLike(id) && !peers.has(id))
   const idLookups = normalized.filter((id) => !isPhoneLike(id) && !peers.has(id))
+  // Sunucunun telefon->kimlik eşlemesi boş/eksik olsa bile (henüz telefon
+  // kaydedilmemişse) telefon numarasından DETERMINISTIK Tomkay kimliği
+  // hesaplanır. Alıcı yalnızca bir 'users' kaydına sahipse (kimlik zaten
+  // kurulmuşsa) hedef yine de bulunur; çağrı/mesaj senkron akışı çalışır.
+  const computedCids = new Map<string, string>()
+  await Promise.all(
+    phoneLookups.map(async (phone) => {
+      try {
+        const cid = await tomkayIdFor(phone)
+        if (cid && !peers.has(cid)) {
+          idLookups.push(cid)
+          computedCids.set(phone, cid)
+        }
+      } catch {
+        /* hesaplanamadı */
+      }
+    }),
+  )
   if (phoneLookups.length > 0 || idLookups.length > 0) {
     const response = await request({
       t: 'lookupMany',
@@ -904,6 +957,7 @@ export async function lookupTomkayPeers(ids: string[]): Promise<TomkayPeer[]> {
     if (Array.isArray(response?.users)) {
       response.users.forEach((peer: TomkayPeer & { originalLookup?: unknown }) => {
         const cached = cacheTomkayPeer(peer)
+        if (cached) peers.set(peer.id, cached)
         if (cached?.phone) {
           const c = canonicalPhone(cached.phone)
           if (c) phoneLookups.filter((p) => canonicalPhone(p) === c).forEach((p) => peers.set(p, cached))
@@ -911,7 +965,20 @@ export async function lookupTomkayPeers(ids: string[]): Promise<TomkayPeer[]> {
       })
     }
   }
-  return normalized.map((id) => peers.get(id)).filter((peer): peer is TomkayPeer => Boolean(peer))
+  const result: Array<TomkayPeer | null> = []
+  for (const id of normalized) {
+    let peer = peers.get(id) ?? null
+    if (!peer && isPhoneLike(id)) {
+      try {
+        const cid = computedCids.get(id) ?? (await tomkayIdFor(id))
+        peer = peers.get(cid) ?? null
+      } catch {
+        peer = null
+      }
+    }
+    result.push(peer)
+  }
+  return result.filter((peer): peer is TomkayPeer => Boolean(peer))
 }
 
 export function watchTomkayPeers(ids: string[]): void {

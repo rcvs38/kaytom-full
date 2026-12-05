@@ -20,7 +20,7 @@ import androidx.core.app.NotificationCompat;
  * oldugunda calisir; bu yuzden kalici bir bildirim ve partial wake lock kullanir.
  */
 public class KaytomCallService extends Service {
-    public static final String CHANNEL_ID = "kaytom_calls";
+    public static final String CHANNEL_ID = "kaytom_call_channel";
     private static final int ONGOING_NOTIFICATION_ID = 9101;
     private static final int INCOMING_NOTIFICATION_ID = 9102;
     private static final String WAKE_LOCK_TAG = "Kaytom:CallSignaling";
