@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Bell, BellRing, Eye, MessageSquare, Phone, Play, Smartphone, Users, Volume2 } from 'lucide-react'
+import { Bell, BellRing, Eye, MessageSquare, Phone, Play, ShieldCheck, Smartphone, Users, Volume2 } from 'lucide-react'
+import { Capacitor } from '@capacitor/core'
 import { useApp } from '../../../lib/AppContext'
+import { openAutoStartSettings } from '../../../lib/permissions'
 import { requestNotificationPermission } from '../../../lib/notifications'
 import { patchKxPrefs, useKxPrefs, type CallToneId, type MessageToneId } from '../../../lib/kx/prefs'
 import { previewCallTone, previewMessageTone, vibrate, MESSAGE_VIBRATION, CALL_VIBRATION } from '../../../lib/kx/tones'
@@ -111,6 +113,26 @@ export function NotificationsPage({ onBack }: { onBack: () => void }) {
               onToggle={() => patchKxPrefs('notifications', { preview: !n.preview })}
             />
           </Card>
+
+          {/* Android: üreticiye özel arka plan / derin uyku koruması (Samsung, Xiaomi, Huawei, OPPO, vivo) */}
+          {Capacitor.isNativePlatform() && (
+            <Card title={t('kx.notifications.backgroundProtection')}>
+              <button
+                type="button"
+                onClick={() => void openAutoStartSettings()}
+                data-testid="open-background-protection"
+                className="flex w-full items-center gap-3 rounded-xl py-2.5 text-left transition hover:bg-hoverbg"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand/10 text-brand">
+                  <ShieldCheck className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold">{t('kx.notifications.openBackgroundProtection')}</span>
+                  <span className="mt-0.5 block text-[11px] leading-4 text-muted">{t('kx.notifications.backgroundProtectionHint')}</span>
+                </span>
+              </button>
+            </Card>
+          )}
 
           <Card title={t('kx.notifications.categories')}>
             <ToggleRow

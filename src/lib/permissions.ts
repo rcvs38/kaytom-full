@@ -1,7 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Geolocation } from '@capacitor/geolocation'
 import { ensureContactsPermission } from './contacts'
-import { requestNotificationPermission } from './notifications'
 
 export type StartupPermission = 'microphone' | 'camera' | 'location' | 'contacts'
 
@@ -26,13 +25,23 @@ interface KaytomPermissionsPlugin {
   /** Android 14+ tam ekran arama izni; gerekmiyorsa settings ekranı açabilir. */
   fullScreenIntentAccess(): Promise<{ required?: boolean; allowed?: boolean; canOpenSettings?: boolean }>
   fullScreenIntentStatus(): Promise<{ allowed?: boolean }>
+  /** Üreticiye özel arka plan / derin uyku koruma ekranını açar. */
+  openAutoStartSettings(): Promise<void>
+  /** Kilit ekranında aramayı engelleyen kritik izinlerin durumu. */
+  criticalPermissionStatus(): Promise<CriticalPermissionStatus>
+}
+
+export interface CriticalPermissionStatus {
+  notification: boolean
+  battery: boolean
+  fullScreenIntent: boolean
+  overlay: boolean
+  manufacturer: string
 }
 
 const nativePermissions = registerPlugin<KaytomPermissionsPlugin>('KaytomPermissions')
 
 const REQUESTED_KEY = 'kaytom_startup_permissions_v1'
-const BATTERY_KEY = 'kaytom_battery_optimization_requested_v1'
-const FS_INTENT_KEY = 'kaytom_full_screen_intent_requested_v1'
 
 /** Rehber izni verildiğinde otomatik içe aktarmayı yeniden tetiklemek için kullanılır. */
 export const CONTACTS_PERMISSION_EVENT = 'kaytom_contacts_permission_ready'
@@ -83,42 +92,6 @@ export async function ensureCallPermissions(kind: CallPermissionKind = 'video'):
   return true
 }
 
-async function requestBatteryOptimizationOnce(): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return
-  try {
-    if (localStorage.getItem(BATTERY_KEY) === '1') return
-  } catch {
-    /* storage unavailable */
-  }
-  try {
-    await nativePermissions.batteryOptimization()
-    localStorage.setItem(BATTERY_KEY, '1')
-  } catch {
-    /* kullanıcı reddettiyse tekrar sorulmaz */
-  }
-}
-
-async function requestFullScreenIntentOnce(): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return
-  try {
-    const status = await nativePermissions.fullScreenIntentStatus()
-    if (status.allowed) return
-  } catch {
-    return
-  }
-  try {
-    if (localStorage.getItem(FS_INTENT_KEY) === '1') return
-  } catch {
-    /* storage unavailable */
-  }
-  try {
-    await nativePermissions.fullScreenIntentAccess()
-    localStorage.setItem(FS_INTENT_KEY, '1')
-  } catch {
-    /* kullanıcı reddettiyse tekrar sorulmaz */
-  }
-}
-
 /**
  * Ana ekran yüklendikten sonra gerekli izinleri sırayla ister. Rehber veya
  * kişi ekleme sırasında izin dialogu gösterilmez. Mikrofon/kamera verilmediyse
@@ -145,9 +118,9 @@ export async function requestStartupPermissions(force = false): Promise<void> {
       }),
     )
   }
-  await requestNotificationPermission()
-  await requestBatteryOptimizationOnce()
-  await requestFullScreenIntentOnce()
+  // Bildirim, pil optimizasyonu, tam ekran ve üstte görünme izinleri artık native
+  // taraftaki ilk açılış sihirbazı (KaytomPermissionWizard) tarafından sırayla
+  // sorulup ilgili sistem ekranı açılıyor; burada tekrar istenirse çift diyalog çıkar.
 
   if (microphone && camera) {
     try {
@@ -213,5 +186,25 @@ export async function hideIncomingCallNotification(): Promise<void> {
     await nativePermissions.hideIncomingCall()
   } catch {
     /* ignore */
+  }
+}
+
+/** Üreticiye özel "Arka Plan Korumasını Aç" ekranını açar (Samsung/Xiaomi/Huawei/OPPO/vivo). */
+export async function openAutoStartSettings(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  try {
+    await nativePermissions.openAutoStartSettings()
+  } catch {
+    /* üretici ekranı açılamazsa sessizce geç */
+  }
+}
+
+/** Kilit ekranında aramayı engelleyen kritik izinlerin anlık durumu. */
+export async function getCriticalPermissionStatus(): Promise<CriticalPermissionStatus | null> {
+  if (!Capacitor.isNativePlatform()) return null
+  try {
+    return await nativePermissions.criticalPermissionStatus()
+  } catch {
+    return null
   }
 }

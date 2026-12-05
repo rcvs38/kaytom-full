@@ -15,6 +15,9 @@
         <item name="android:background">@null</item>
     </style>
 
+    <!-- İlk açılış izin sihirbazı diyalogları için (koyu/aydınlık tema uyumlu). -->
+    <style name="AppTheme.WizardDialog" parent="Theme.AppCompat.DayNight.Dialog.Alert" />
+
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>

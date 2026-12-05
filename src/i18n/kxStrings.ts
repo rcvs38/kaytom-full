@@ -319,6 +319,9 @@ const S: Record<string, Row> = {
   'notifications.vibrationTitle': ['Titreşim', 'Vibration', 'Vibration'],
   'notifications.vibrateMessages': ['Mesajlarda titret', 'Vibrate on messages', 'Bei Nachrichten vibrieren'],
   'notifications.vibrateCalls': ['Aramalarda titret', 'Vibrate on calls', 'Bei Anrufen vibrieren'],
+  'notifications.backgroundProtection': ['Arka Plan Koruması', 'Background protection', 'Hintergrundschutz'],
+  'notifications.backgroundProtectionHint': ['Cihaz üreticiniz uygulamaları kapatarak aramaları engelleyebilir. KAYTOM\'un arka planda çalışmaya devam etmesi için ilgili ekranı aç.', 'Your device manufacturer may close apps and block calls. Open the relevant screen so KAYTOM keeps running in the background.', 'Ihr Gerätehersteller kann Apps schließen und Anrufe blockieren. Öffnen Sie den entsprechenden Bildschirm, damit KAYTOM im Hintergrund weiterläuft.'],
+  'notifications.openBackgroundProtection': ['Arka Plan Korumasını Aç', 'Open background protection', 'Hintergrundschutz öffnen'],
 
   'storage.summary': ['{{chats}} sohbette medya · {{messages}} metin mesajı', 'Media in {{chats}} chats · {{messages}} text messages', 'Medien in {{chats}} Chats · {{messages}} Textnachrichten'],
   'storage.byChat': ['Sohbet bazlı depolama', 'Storage by chat', 'Speicher pro Chat'],

@@ -264,6 +264,47 @@ public class KaytomPermissionsPlugin extends Plugin {
         }
     }
 
+    /**
+     * Üreticiye özel arka plan / derin uyku koruma ekranını açar ("Arka Plan
+     * Korumasını Aç"). Samsung, Xiaomi/Redmi/POCO, Huawei/Honor, OPPO/realme ve
+     * vivo için bilinen AutoStart/derin uyku ekranı try-catch ile denenir; cihazda
+     * yoksa uygulama detay ayarlarına düşülür.
+     */
+    @PluginMethod
+    public void openAutoStartSettings(PluginCall call) {
+        try {
+            Activity activity = getActivity();
+            if (activity == null) {
+                call.reject("no_activity");
+                return;
+            }
+            KaytomPermissionWizard.openAutoStartSettings(activity);
+            call.resolve();
+        } catch (Exception ex) {
+            call.reject("autostart_failed", ex.getMessage());
+        }
+    }
+
+    /**
+     * Kilit ekranında arama gelmesini engelleyen kritik izinlerin anlık durumunu
+     * döndürür (web tarafı ayar ekranında gösterebilir).
+     */
+    @PluginMethod
+    public void criticalPermissionStatus(PluginCall call) {
+        try {
+            Context context = getContext();
+            JSObject result = new JSObject();
+            result.put("notification", !KaytomPermissionWizard.needsNotification(context));
+            result.put("battery", !KaytomPermissionWizard.needsBattery(context));
+            result.put("fullScreenIntent", !KaytomPermissionWizard.needsFullScreen(context));
+            result.put("overlay", !KaytomPermissionWizard.needsOverlay(context));
+            result.put("manufacturer", KaytomPermissionWizard.manufacturerName());
+            call.resolve(result);
+        } catch (Exception ex) {
+            call.reject("critical_status_failed", ex.getMessage());
+        }
+    }
+
     private static final class PowerManagerCompat {
         static void request(Context context) {
             android.os.PowerManager manager =

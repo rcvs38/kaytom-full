@@ -19,6 +19,7 @@ import android.app.Notification;
 import android.net.Uri;
 import android.media.AudioAttributes;
 import android.content.ContentResolver;
+import android.content.Intent;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -40,6 +41,10 @@ public class MainActivity extends BridgeActivity {
     private String pendingGeoOrigin = "";
     private GeolocationPermissions.Callback pendingGeoCallback;
 
+    // İlk açılış izin sihirbazı: kilit ekranında arama gelmesini engelleyen
+    // kritik sistem/pil izinlerini sırayla sorar ve ilgili sistem ekranını açar.
+    private KaytomPermissionWizard permissionWizard;
+
     private final ActivityResultLauncher<String[]> captureLauncher = registerForActivityResult(
             new ActivityResultContracts.RequestMultiplePermissions(),
             this::onCapturePermissionsResult);
@@ -47,6 +52,14 @@ public class MainActivity extends BridgeActivity {
     private final ActivityResultLauncher<String[]> locationLauncher = registerForActivityResult(
             new ActivityResultContracts.RequestMultiplePermissions(),
             this::onLocationPermissionsResult);
+
+    // Android 13+ bildirim (POST_NOTIFICATIONS) izni: sihirbaz "Devam Et" dediğinde
+    // bu launcher ile sistem izin penceresi açılır; sonuç sihirbaza geri verilir.
+    private final ActivityResultLauncher<String> notificationPermissionLauncher = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(),
+            granted -> {
+                if (permissionWizard != null) permissionWizard.onNotificationResult(granted);
+            });
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -79,9 +92,11 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(KaytomUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
 
+        // İlk açılış izin sihirbazı: eksik kritik izinleri sırayla sorar.
+        permissionWizard = new KaytomPermissionWizard(this, notificationPermissionLauncher);
+
         Bridge bridge = getBridge();
         if (bridge == null || bridge.getWebView() == null) return;
-
         WebSettings settings = bridge.getWebView().getSettings();
         // Android WebView varsayilan olarak kullanici hareketi olmadan medya
         // oynatmayi engeller; uzak ses/videonun otomatik baslamasi icin acilir.
@@ -257,6 +272,26 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception ignored) {
             // FULL_WAKE_LOCK yoksa setShowWhenLocked/setTurnScreenOn yine de yeterli
         }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        // İlk açılış izin sihirbazı. Gelen arama (kaytom_call) ile açıldıysa
+        // arama ekranını bölmemek için atlanır; web yüklendikten hemen sonra
+        // sıradaki eksik kritik izin sorulur.
+        if (permissionWizard == null) return;
+        Intent intent = getIntent();
+        if (intent != null && intent.getBooleanExtra("kaytom_call", false)) return;
+        getWindow().getDecorView().postDelayed(() -> {
+            if (!isFinishing() && !isDestroyed()) permissionWizard.onActivityResumed();
+        }, 700);
+    }
+
+    @Override
+    public void onDestroy() {
+        if (permissionWizard != null) permissionWizard.dismissDialog();
+        super.onDestroy();
     }
 
     @Override
