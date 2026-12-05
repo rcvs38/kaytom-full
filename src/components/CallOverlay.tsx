@@ -168,7 +168,7 @@ export function CallOverlay() {
       <div
         key={participant.id}
         className={cn(
-          'relative flex min-h-[170px] items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-[#32304D]/80 sm:min-h-[220px]',
+          'relative flex min-h-[170px] items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-[#0F6277]/80 sm:min-h-[220px]',
           connected && 'ring-1 ring-brand/40',
         )}
       >
@@ -223,7 +223,7 @@ export function CallOverlay() {
   }
 
   return (
-    <div className="fixed inset-0 z-[70] flex flex-col bg-gradient-to-b from-[#242238] via-[#242238] to-[#2B2942] text-white">
+    <div className="fixed inset-0 z-[70] flex flex-col bg-gradient-to-b from-[#167F98] via-[#167F98] to-[#0B4D5E] text-white">
       <header className="safe-top flex items-center gap-3 border-b border-white/10 px-4 py-3 sm:px-6">
         <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-gradient font-black">K</div>
         <div className="min-w-0 flex-1">
@@ -315,7 +315,7 @@ export function CallOverlay() {
               {t('call.heldBanner')}
             </div>
           )}
-          <footer className="safe-bottom flex flex-col items-center gap-3 border-t border-white/10 bg-[#1E1D30]/60 px-4 py-4">
+          <footer className="safe-bottom flex flex-col items-center gap-3 border-t border-white/10 bg-[#0B4D5E]/60 px-4 py-4">
             {/* 1. Satır: Bluetooth · Kişiler/Ekle · Kamerayı Çevir */}
             <div className="flex items-center justify-center gap-8">
               <button

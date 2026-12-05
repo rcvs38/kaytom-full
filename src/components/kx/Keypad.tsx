@@ -77,7 +77,7 @@ export function Keypad({ embedded = false }: Props) {
           </span>
         </div>
         <p className="mb-6 text-center text-sm font-semibold" data-testid="keypad-status">
-          <span className={cn('uppercase', callable ? 'text-[#22C55E]' : 'text-[#9CA3AF]')}>
+          <span className={cn('uppercase', callable ? 'text-[#22C55E]' : 'text-[#E0F2FE]')}>
             {callable ? t('kx.keypad.callable') : t('kx.keypad.enterNumber')}
           </span>
         </p>
@@ -88,10 +88,10 @@ export function Keypad({ embedded = false }: Props) {
               key={main}
               type="button"
               onClick={() => press(main)}
-              className="flex h-16 flex-col items-center justify-center rounded-full bg-[#32304D] text-white shadow-lg transition active:scale-95 hover:bg-[#3D3A5E]"
+              className="flex h-16 flex-col items-center justify-center rounded-full bg-[#0F6277] text-white shadow-lg transition active:scale-95 hover:bg-[#0B4D5E]"
             >
               <span className="text-2xl font-semibold leading-none">{main}</span>
-              {sub && <span className="mt-0.5 text-[9px] uppercase leading-none text-[#9CA3AF]">{sub}</span>}
+              {sub && <span className="mt-0.5 text-[9px] uppercase leading-none text-[#E0F2FE]">{sub}</span>}
             </button>
           ))}
         </div>

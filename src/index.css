@@ -33,26 +33,26 @@
   }
 }
 
-/* KAYTOM modern koyu koyu lacivert / antrasit tema (varsayılan) */
+/* KAYTOM Petrol Mavisi tema (varsayılan) */
 :root {
-  --surface: 50 48 77;   /* #32304D kart / buton yüzeyi */
-  --panel: 36 34 56;     /* #242238 ana arka plan */
-  --ink: 255 255 255;    /* #FFFFFF yazı */
-  --muted: 156 163 175;  /* #9CA3AF yumuşak gri */
-  --line: 58 54 90;      /* #32304D yakın sınır */
-  --bubble: 50 48 77;    /* #32304D sohbet balonu */
-  --hoverbg: 61 58 94;   /* #3D3A5E hover */
+  --surface: 15 98 119;   /* #0F6277 kart / buton yüzeyi */
+  --panel: 22 127 152;    /* #167F98 ana arka plan (petrol mavisi) */
+  --ink: 255 255 255;     /* #FFFFFF yazı */
+  --muted: 224 242 254;   /* #E0F2FE açık buz mavisi */
+  --line: 11 77 94;       /* #0B4D5E sınır */
+  --bubble: 11 77 94;     /* #0B4D5E sohbet balonu */
+  --hoverbg: 10 58 71;    /* #0A3A47 koyu cam hover */
   color-scheme: dark;
 }
 
 .dark {
-  --surface: 50 48 77;
-  --panel: 36 34 56;
+  --surface: 15 98 119;
+  --panel: 22 127 152;
   --ink: 255 255 255;
-  --muted: 156 163 175;
-  --line: 58 54 90;
-  --bubble: 50 48 77;
-  --hoverbg: 61 58 94;
+  --muted: 224 242 254;
+  --line: 11 77 94;
+  --bubble: 11 77 94;
+  --hoverbg: 10 58 71;
   color-scheme: dark;
 }
 
@@ -110,15 +110,15 @@ button {
 
 .bg-welcome {
   background:
-    radial-gradient(circle at 15% 15%, rgba(34, 197, 94, 0.30), transparent 42%),
-    radial-gradient(circle at 85% 85%, rgba(50, 48, 77, 0.9), transparent 45%),
+    radial-gradient(circle at 15% 15%, rgba(224, 242, 254, 0.35), transparent 42%),
+    radial-gradient(circle at 85% 85%, rgba(11, 77, 94, 0.9), transparent 45%),
     rgb(var(--panel));
 }
 
 .chat-wallpaper {
   background-color: rgb(var(--panel));
   background-image:
-    linear-gradient(rgba(36, 34, 56, 0.78), rgba(36, 34, 56, 0.78)),
+    linear-gradient(rgba(22, 127, 152, 0.78), rgba(22, 127, 152, 0.78)),
     url('/assets/chat-background.jpg');
   background-size: cover;
   background-position: center;
@@ -127,7 +127,7 @@ button {
 
 .dark .chat-wallpaper {
   background-image:
-    linear-gradient(rgba(36, 34, 56, 0.78), rgba(36, 34, 56, 0.78)),
+    linear-gradient(rgba(22, 127, 152, 0.78), rgba(22, 127, 152, 0.78)),
     url('/assets/chat-background.jpg');
 }
 

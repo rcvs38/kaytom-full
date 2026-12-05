@@ -137,7 +137,7 @@ export function CallsPanel({ open, onClose, embedded = false, incomingLink, onLi
         <div className="relative mt-3">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
           <input
-            className="w-full rounded-full border border-line bg-[#2E2C48] py-2.5 pl-9 pr-3 text-sm text-white outline-none transition placeholder:text-muted/80 focus:border-brand focus:ring-2 focus:ring-brand/20"
+            className="w-full rounded-full border border-line bg-[#0F6277] py-2.5 pl-9 pr-3 text-sm text-white outline-none transition placeholder:text-muted/80 focus:border-brand focus:ring-2 focus:ring-brand/20"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t('common.search')}
