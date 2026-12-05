@@ -1,7 +1,49 @@
-import { getKxPrefs, type CallToneId, type MessageToneId } from './prefs'
+import { getKxPrefs, type BundledCallToneId, type CallToneId, type MessageToneId, type SynthCallToneId } from './prefs'
+import { Capacitor } from '@capacitor/core'
 import { previewCustomSound } from '../kaytomSounds'
 
 type Note = [frequency: number, start: number, duration: number, type?: OscillatorType]
+
+/* ------------------------------------------------------------------ */
+/* Paketlenmiş hazır müzik tonları (web/`public/sounds` + APK/`res/raw`) */
+/* ------------------------------------------------------------------ */
+
+export interface BundledCallToneMeta {
+  id: BundledCallToneId
+  /** Android res/raw kaynak adı (APK içinde). */
+  resource: string
+  /** Web/PC'de `public/sounds/<file>` altındaki dosya adı. */
+  webFile: string
+}
+
+/** Sıralama: ayarlar ekranında en üstte görünecek şekilde. */
+export const BUNDLED_CALL_TONES: BundledCallToneMeta[] = [
+  { id: 'zerda', resource: 'zerda', webFile: 'zerda.mp3' },
+  { id: 'haydi_soyle', resource: 'haydi_soyle', webFile: 'haydi_soyle.mp3' },
+  { id: 'plevne', resource: 'plevne', webFile: 'plevne.mp3' },
+]
+
+export function isBundledCallTone(id: string): id is BundledCallToneId {
+  return BUNDLED_CALL_TONES.some((t) => t.id === id)
+}
+
+export function bundledToneMeta(id: BundledCallToneId): BundledCallToneMeta | undefined {
+  return BUNDLED_CALL_TONES.find((t) => t.id === id)
+}
+
+/** Android içinde paketlenmiş kaynağın URI'si (kilitli ekranda çalar). */
+export function bundledToneAndroidUri(id: BundledCallToneId): string {
+  const meta = bundledToneMeta(id)
+  if (!meta) return ''
+  return `android.resource://com.kaytom.app/raw/${meta.resource}`
+}
+
+/** Web/PC'de oynatmak için dosya yolu. */
+export function bundledToneWebPath(id: BundledCallToneId): string {
+  const meta = bundledToneMeta(id)
+  if (!meta) return ''
+  return `sounds/${meta.webFile}`
+}
 
 export const MESSAGE_TONES: Record<MessageToneId, Note[]> = {
   classic: [[660, 0, 0.24], [880, 0.12, 0.24]],
@@ -13,7 +55,7 @@ export const MESSAGE_TONES: Record<MessageToneId, Note[]> = {
 }
 
 /** Bir çalma döngüsü (≈3 sn) için notalar. Java `KaytomToneGenerator` ile senkron. */
-export const CALL_TONES: Record<CallToneId, { notes: Note[]; cycleMs: number }> = {
+export const CALL_TONES: Record<SynthCallToneId, { notes: Note[]; cycleMs: number }> = {
   classic: { notes: [[660, 0, 1.1], [880, 0, 1.1]], cycleMs: 3000 },
   digital: {
     notes: [[880, 0, 0.18, 'square'], [880, 0.3, 0.18, 'square'], [880, 0.6, 0.18, 'square'], [1175, 0.9, 0.35, 'square']],
@@ -70,7 +112,18 @@ export function previewMessageTone(id: MessageToneId): void {
   playNotes(MESSAGE_TONES[id])
 }
 
+/** Paketlenmiş müzik tonunu önizle (web: `<audio>`; Android: native MediaPlayer). */
+export async function previewBundledTone(id: BundledCallToneId): Promise<boolean> {
+  const isNative = Capacitor.isNativePlatform()
+  const uri = isNative ? bundledToneAndroidUri(id) : bundledToneWebPath(id)
+  return previewCustomSound({ uri, name: id, mime: 'audio/mpeg', size: 0 }, false)
+}
+
 export function previewCallTone(id: CallToneId): void {
+  if (isBundledCallTone(id)) {
+    void previewBundledTone(id)
+    return
+  }
   playNotes(CALL_TONES[id].notes, 0.1)
 }
 

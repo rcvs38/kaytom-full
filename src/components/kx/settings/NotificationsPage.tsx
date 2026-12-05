@@ -12,7 +12,6 @@ import {
   applyMessageSound,
   pickCustomAudio,
   previewCustomSound,
-  resetCallSoundNative,
   resetMessageSoundNative,
   stopCustomPreview,
 } from '../../../lib/kaytomSounds'
@@ -21,7 +20,7 @@ import { useToast } from '../../Toast'
 import { Card, PageHeader, ToggleRow } from '../ui'
 
 const MESSAGE_TONES: MessageToneId[] = ['classic', 'chime', 'bubble', 'bell', 'drop', 'none']
-const CALL_TONES: CallToneId[] = ['classic', 'modern', 'melody', 'business', 'digital']
+const CALL_TONES: CallToneId[] = ['zerda', 'haydi_soyle', 'plevne', 'classic', 'modern', 'melody', 'business', 'digital']
 
 function TonePicker<T extends string>({
   title,
@@ -186,8 +185,8 @@ export function NotificationsPage({ onBack }: { onBack: () => void }) {
   }
 
   const resetCallSound = async () => {
-    patchKxPrefs('notifications', { callCustom: null, callTone: 'classic' })
-    const ok = await resetCallSoundNative()
+    patchKxPrefs('notifications', { callCustom: null, callTone: 'zerda' })
+    const ok = await applyCallSound(null, 'zerda')
     show(ok ? t('kx.notifications.soundReset') : t('kx.notifications.soundImportFailed'), ok ? 'success' : 'error')
   }
 

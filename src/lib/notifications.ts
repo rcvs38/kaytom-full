@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core'
 import { getKxPrefs } from './kx/prefs'
-import { CALL_TONES, CALL_VIBRATION, playNotes, vibrate } from './kx/tones'
+import { isBundledCallTone, bundledToneWebPath, CALL_TONES, CALL_VIBRATION, playNotes, vibrate } from './kx/tones'
 import { previewCustomSound, stopCustomPreview } from './kaytomSounds'
 
 export async function requestNotificationPermission(): Promise<boolean> {
@@ -143,6 +143,17 @@ export function startIncomingRingtone() {
   if (prefs.callCustom) {
     incomingTimer = window.setTimeout(() => undefined, 60_000)
     void previewCustomSound(prefs.callCustom, true)
+    if (prefs.callVibrate) vibrate(CALL_VIBRATION)
+    return
+  }
+
+  // Paketlenmiş müzik tonu (Zerda / Haydi Söyle / Plevne) seçiliyse dosyayı döngüyle çal.
+  if (isBundledCallTone(prefs.callTone)) {
+    incomingTimer = window.setTimeout(() => undefined, 60_000)
+    void previewCustomSound(
+      { uri: bundledToneWebPath(prefs.callTone), name: prefs.callTone, mime: 'audio/mpeg', size: 0 },
+      true,
+    )
     if (prefs.callVibrate) vibrate(CALL_VIBRATION)
     return
   }

@@ -7,10 +7,11 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioAttributes;
+import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
-import android.provider.Settings;
 
 import androidx.core.app.NotificationCompat;
 
@@ -20,11 +21,13 @@ import androidx.core.app.NotificationCompat;
  * oldugunda calisir; bu yuzden kalici bir bildirim ve partial wake lock kullanir.
  */
 public class KaytomCallService extends Service {
-    public static final String CHANNEL_ID = "kaytom_call_channel";
+    public static String CHANNEL_ID = "kaytom_call_channel";
     public static final String MESSAGE_CHANNEL_ID = "kaytom_message_channel";
     private static final int ONGOING_NOTIFICATION_ID = 9101;
     private static final int INCOMING_NOTIFICATION_ID = 9102;
     private static final String WAKE_LOCK_TAG = "Kaytom:CallSignaling";
+    /** İlk kurulumdan itibaren paketlenmiş varsayılan arama zili (Zerda). */
+    public static final String DEFAULT_CALL_RINGTONE_URI = "android.resource://com.kaytom.app/raw/zerda";
 
     private PowerManager.WakeLock wakeLock;
 
@@ -37,9 +40,18 @@ public class KaytomCallService extends Service {
                         CHANNEL_ID, "KAYTOM Aramaları", NotificationManager.IMPORTANCE_HIGH);
                 channel.setDescription("Gelen aramalar ve arama baglantisi");
                 channel.enableVibration(true);
+                // Kilitli ekranda bile varsayılan olarak Zerda müziği çalsın.
+                channel.setSound(Uri.parse(DEFAULT_CALL_RINGTONE_URI), ringtoneAttrs());
                 manager.createNotificationChannel(channel);
             }
         }
+    }
+
+    private static AudioAttributes ringtoneAttrs() {
+        return new AudioAttributes.Builder()
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .build();
     }
 
     public static void ensureMessageChannel(Context context) {
@@ -117,7 +129,7 @@ public class KaytomCallService extends Service {
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 // Kanal (API 26+) sesi yönetir; eski sürümlerde bu fallback çalar.
-                .setSound(Settings.System.DEFAULT_RINGTONE_URI)
+                .setSound(Uri.parse(DEFAULT_CALL_RINGTONE_URI))
                 .setVibrate(new long[]{0, 500, 200, 500})
                 .setContentIntent(open)
                 .setFullScreenIntent(open, true)

@@ -4,7 +4,11 @@ export type Visibility = 'everyone' | 'contacts' | 'nobody'
 export type FontSize = 'sm' | 'md' | 'lg'
 export type WallpaperKind = 'default' | 'color' | 'gradient' | 'custom'
 export type MessageToneId = 'classic' | 'chime' | 'bubble' | 'bell' | 'drop' | 'none'
-export type CallToneId = 'classic' | 'digital' | 'melody' | 'modern' | 'business'
+/** Paketle gelien üç hazır müzik tonu (Zerda / Haydi Söyle / Plevne). */
+export type BundledCallToneId = 'zerda' | 'haydi_soyle' | 'plevne'
+/** Sentezlenen klasik tonlar. */
+export type SynthCallToneId = 'classic' | 'digital' | 'melody' | 'modern' | 'business'
+export type CallToneId = BundledCallToneId | SynthCallToneId
 
 /** Kullanıcının cihazından seçilen özel ses referansı. */
 export interface CustomSoundRef {
@@ -94,7 +98,7 @@ function defaults(): KxPrefs {
     notifications: {
       messageTone: 'classic',
       groupTone: 'chime',
-      callTone: 'classic',
+      callTone: 'zerda',
       vibrate: true,
       callVibrate: true,
       preview: true,

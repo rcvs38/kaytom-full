@@ -11,7 +11,8 @@
  */
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { kxBlobUrl, putKxBlob } from './kx/media'
-import type { CallToneId, CustomSoundRef } from './kx/prefs'
+import { isBundledCallTone, bundledToneAndroidUri } from './kx/tones'
+import type { BundledCallToneId, CallToneId, CustomSoundRef } from './kx/prefs'
 
 export type CustomSoundKind = 'call' | 'message'
 
@@ -189,6 +190,7 @@ export async function applyCallSound(ref: CustomSoundRef | null, toneId: CallTon
     if (!native) return false
     try {
       if (ref) await native.applyCallSound({ uri: ref.uri })
+      else if (toneId && isBundledCallTone(toneId)) await native.applyCallSound({ uri: bundledToneAndroidUri(toneId as BundledCallToneId) })
       else if (toneId) await native.applyCallSound({ tone: toneId })
       else await native.resetCallSound()
       return true
