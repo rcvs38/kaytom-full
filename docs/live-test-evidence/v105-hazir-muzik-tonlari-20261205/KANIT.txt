@@ -1,0 +1,21 @@
+﻿v1.0.5 - Canli Dogrulama (SM-S938B)
+
+Tarih: 2026-12-05
+Cihaz: SM-S938B (Android 17) - R3GYB09Z90H
+
+1) SURUM: com.kaytom.app versionCode=5 versionName=1.0.5 (dumpsys package dogrulandi)
+2) HAZIR 3 MUZIK TONU Ayarlar > Bildirimler & Sesler listesinde en ustte:
+   - Zerda (Varsayilan)
+   - Haydi Soyle (Enstrumantal)
+   - Plevne Marsi
+   (sonra Klasik gelir)
+3) Varsayilan Gelen Arama Zil Sesi = Zerda (listede secili)
+4) Onizleme: dokununca android.media.MediaPlayer USAGE_MEDIA / CONTENT_TYPE_MUSIC
+   48kHz stereo calar (audio_flinger kaniti).
+5) OTA: bulten README'ye gore
+   scripts/publish-release.ps1 runs, relay POST /api/update/publish
+   => aninda app_update WS bildirimi gonderildi (1 istemci).
+   Cihaz ekraninda "Yeni Guncelleme Mevcut - Surum 1.0.5" diyalogu goruldu.
+6) GitHub Release v1.0.5:
+   https://github.com/rcvs38/kaytom-full/releases/tag/v1.0.5
+   KAYTOM-1.0.5.apk, KAYTOM-GUNCEL.apk, KAYTOM-Setup-1.0.5.exe
