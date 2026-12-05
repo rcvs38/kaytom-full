@@ -73,7 +73,7 @@ function looksLikePhone(value) {
 }
 // /health yanitinda gorunur: Render'daki canli sunucunun hangi surumu
 // calistirdigini tek istekle dogrulamak icin artirilir.
-const RELAY_VERSION = '2026-12-05.1';
+const RELAY_VERSION = '2026-12-05.2';
 const PROTOCOL = 1;
 const STARTED_AT = Date.now();
 
@@ -839,6 +839,18 @@ function start(port, dbFile) {
               notOnline: true,
             });
           }
+        } else if (isCall) {
+          // Hedef ÇEVRİMİÇİ ama FCM token'ı yok: çağrı WS üzerinden anında ulaşır.
+          diagRecord('call_signal', {
+            from: ws.id,
+            to: receiverId,
+            originalTo: String(m.to || ''),
+            mid: it.mid,
+            type: hintIn.callKind === 'video' ? 'video' : 'audio',
+            deliveredInstant: true,
+            fcmTokenPresent: false,
+            notOnline: false,
+          });
         }
 
         return send(ws, {
@@ -928,6 +940,17 @@ function start(port, dbFile) {
             token: maskToken(fcmToken),
           });
           recordPushOutcome(receiverId, pushPromise);
+        } else if (receivers.length > 0) {
+          // Hedef çevrimiçi; FCM token yok — çağrı WS üzerinden anında ulaşır.
+          diagRecord('call_start', {
+            from: ws.id,
+            to: receiverId,
+            originalTo: String(m.to || ''),
+            callId,
+            type: callData.type,
+            deliveredInstant: true,
+            fcmTokenPresent: false,
+          });
         } else {
           diagRecord('call_start', {
             from: ws.id,
@@ -935,7 +958,7 @@ function start(port, dbFile) {
             originalTo: String(m.to || ''),
             callId,
             type: callData.type,
-            deliveredInstant: receivers.length > 0,
+            deliveredInstant: false,
             fcmTokenPresent: false,
           });
         }
