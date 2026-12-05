@@ -1,10 +1,13 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Push Notifications için gerekli izinler -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Kilit ekranında tam ekran arama aktivitesini üst üste göstermek için -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- OTA güncelleme: APK indirimi ve sistem paket yükleyicisinin açılması -->
@@ -61,13 +64,46 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/AppTheme">
 
+        <!-- Firebase Messaging Service: Uygulama tamamen kapalıyken yüksek
+             öncelikli FCM çağrı paketini alıp tam ekran arama bildirimini açar.
+             Tüm Mesajlaşma (MESSAGING_EVENT) işleme bu özel alt sınıftadır. -->
+        <service
+            android:name="com.kaytom.app.KaytomFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- firebase-messaging kütüphanesinin kendi temel (boş) servisini
+             kaldır: aynı MESSAGING_EVENT for iki ayrı işleyici kalırsa Android
+             hangisini uyandıracağını belirsiz yapar ve özel alt sınıfımız
+             asla çağrılmayabilir. Yalnızca KaytomFirebaseMessagingService kalsın. -->
+        <service
+            android:name="com.google.firebase.messaging.FirebaseMessagingService"
+            tools:node="remove" />
+
+        <!-- Arama öncelikli ön plan servisi: sinyal soketlerini Doze'da uyutmaz,
+             bekleyen çağrıyı uyandırır. Android 14+ (targetSdk 34) için
+             foregroundServiceType bildirimi zorunludur. -->
+        <service
+            android:name="com.kaytom.app.KaytomCallService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Arama için Full-Screen Intent: MainActivity kilit ekranında
+             uyanıp "Kabul Et / Reddet" ekranını gösterir (showWhenLocked +
+             turnScreenOn, setShowWhenLocked/setTurnScreenOn ile de Java'da
+             garanti edilir). -->
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
             android:name=".MainActivity"
             android:label="@string/title_activity_main"
             android:theme="@style/AppTheme.NoActionBarLaunch"
             android:launchMode="singleTask"
-            android:exported="true">
+            android:exported="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true">
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -85,20 +121,6 @@
 
         </activity>
 
-        <!-- Firebase Messaging Service -->
-        <service
-            android:name="com.google.firebase.messaging.FirebaseMessagingService"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.google.firebase.MESSAGING_EVENT" />
-            </intent-filter>
-        </service>
-        
-        <!-- Arama için Full-Screen Intent Service -->
-        <service
-            android:name="com.capacitorjs.plugins.pushnotifications.PushNotificationsService"
-            android:exported="false" />
-            
         <!-- Arama bildirim kanalı (Android 8.0+ için) -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"

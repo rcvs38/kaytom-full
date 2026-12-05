@@ -78,17 +78,41 @@ function cleanHint(hint) {
   if (!kind) return null;
   
   const text = (value, max) => typeof value === 'string' ? value.slice(0, max) : '';
+  // FCM v1 data mesajlarında kullanılamayan ayrılmış anahtarlar:
+  // "from"/"to"/"priority"/"message_type"/"collapse_key"/"ttl" vb. ile
+  // firebase.* / google.* / gcm önekleri. Bu anahtarların data payload'da
+  // bulunması FCM'in 400 INVALID_ARGUMENT döndürmesine ve push'un sessizce
+  // düşmesine neden olur (arama uyandırma bu yüzden asla ulaşmıyordu).
+  const reserved = new Set([
+    'from', 'to', 'priority', 'message_type', 'collapse_key', 'ttl',
+    'time_to_live', 'notification', 'content-available', 'mutable-content',
+    'icon', 'tag', 'color', 'click_action', 'title_loc_key', 'title_loc_args',
+    'body_loc_key', 'body_loc_args', 'sound', 'channel_id', 'image',
+  ]);
+  const isReserved = (key) => reserved.has(key)
+    || key.startsWith('google.')
+    || key.startsWith('firebase.')
+    || key.startsWith('gcm')
+    || key === 'xds.';
+  const sanitizeKey = (key) => {
+    if (!isReserved(key)) return key;
+    // Ayrılmış anahtarı güvenli bir adla taşı (arayan kimliği korunur).
+    if (key === 'from' || key === 'to') return 'caller';
+    if (key === 'priority') return 'prio';
+    return '_' + key;
+  };
+
   const data = {
     type: kind === 'call' ? 'kaytom-call' : 'kaytom-message',
     kind,
     ts: String(Date.now()),
   };
   
-  // Ortak alanlar
-  if (hint.from) data.from = text(hint.from, 80);
+  // Ortak alanlar — caller gerçek eş kaynağı; ayrılmış "from" YERİNE "caller" kullanılır.
+  data.caller = text(hint.from || hint.caller, 80);
   if (hint.title) data.title = text(hint.title, 80);
   if (hint.body) data.body = text(hint.body, 160);
-  if (hint.priority) data.priority = text(hint.priority, 10);
+  if (hint.priority) data.prio = text(hint.priority, 10);
   
   // Call-specific alanlar
   if (kind === 'call') {
@@ -103,12 +127,15 @@ function cleanHint(hint) {
     data.mid = text(hint.mid || hint.data?.mid, 80);
   }
   
-  // Ortak data alanları
+  // Ortak data alanları — her anahtar ayrılmış mı diye doğrulanarak kopyalanır.
   if (hint.data && typeof hint.data === 'object') {
     for (const [key, value] of Object.entries(hint.data)) {
-      if (typeof value === 'string' && value.length < 100) {
-        data[key] = value;
-      }
+      if (typeof value !== 'string' || value.length >= 100) continue;
+      const safe = sanitizeKey(key);
+      // caller zaten ayrılmış from'dan dolduruldu; çakışmasın.
+      if (safe === 'caller' && key !== 'caller') continue;
+      if (key === 'from' || key === 'to' || key === 'priority') continue;
+      data[safe] = value;
     }
   }
   
@@ -124,7 +151,13 @@ function cleanHint(hint) {
 async function sendOne(token, data) {
   const auth = await getAccessToken();
   
-  // Mesaj yapısını oluştur
+  // Veri-ODAKLI (data-only) yüksek öncelikli mesaj: çağrı için bilinçli olarak
+  // android.notification BLOĞU EKLENMEZ. FCM, veri-odaklı mesajları uygulama
+  // arka plandayken/kapalıyken bile HER ZAMAN FirebaseMessagingService.
+  // onMessageReceived()'e iletir. Hibrit (data + notification) mesajlarda ise
+  // Android arka planda bildirimi SİSTEM kendi çizer ve onMessageReceived'i
+  // çağırmaz; sonuçta tam ekran intent + zil + titreşim asla çalışamazdı.
+  // Bu yüzden "Kabul Et / Reddet" ve zil sesi istemci tarafında üretilir.
   const message = {
     token,
     data,
@@ -133,56 +166,22 @@ async function sendOne(token, data) {
       ttl: '60s',
     },
     apns: {
-      payload: { aps: { 'content-available': 1, sound: 'default', 'mutable-content': 1 } },
-      headers: { 'apns-priority': '10' },
+      headers: { 'apns-priority': '10'},
     },
   };
   
-  // Arama için özel Android notification konfigürasyonu
-  if (data.kind === 'call' && data.fullScreenIntent === 'true') {
-    message.android = {
-      ...message.android,
-      notification: {
-        title: data.title || 'Incoming Call',
-        body: data.body || 'Call from ' + (data.from || 'someone'),
-        channelId: 'kaytom_call_channel',
+  // Çağrı için iOS tarafında da görünür bir uyarı/arka plan iletimi (opsiyonel).
+  if (data.kind === 'call') {
+    message.apns.payload = {
+      aps: {
+        alert: {
+          title: data.title || 'Incoming Call',
+          body: data.body || 'Call from ' + (data.from || 'someone'),
+        },
         sound: 'default',
-        priority: 'high',
-        vibrateTimingsMillis: [0, 300, 200, 300, 200, 300],
-        fullScreenIntent: true,
-        actions: [
-          {
-            title: 'Accept',
-            action: 'ACCEPT_CALL'
-          },
-          {
-            title: 'Decline',
-            action: 'DECLINE_CALL'
-          }
-        ]
-      }
-    };
-    
-    // iOS için de call notification
-    message.apns.payload.aps = {
-      alert: {
-        title: data.title || 'Incoming Call',
-        body: data.body || 'Call from ' + (data.from || 'someone'),
-      },
-      sound: 'default',
-      'mutable-content': 1,
-      category: 'CALL_CATEGORY'
-    };
-  } else if (data.kind === 'message') {
-    // Mesaj için standart notification
-    message.android = {
-      ...message.android,
-      notification: {
-        title: data.title || 'New Message',
-        body: data.body || 'You have a new message',
-        channelId: 'kaytom_message_channel',
-        sound: 'default',
-        priority: 'default',
+        'content-available': 1,
+        'mutable-content': 1,
+        category: 'CALL_CATEGORY'
       }
     };
   }
@@ -203,7 +202,9 @@ async function push(tokens, hint, from) {
   if (!enabled || !Array.isArray(tokens) || tokens.length === 0) return 0;
   const data = cleanHint(hint);
   if (!data) return 0;
-  data.from = String(from || '').slice(0, 64);
+  // FCM v1 "from" ayrılmış anahtardır; veri mesajında kullanılamaz. Arayan
+  // kimliğini güvenli "caller" başlığında taşırız.
+  data.caller = String(from || data.caller || '').slice(0, 64);
   let sent = 0;
   for (const token of tokens.slice(0, 5)) {
     if (typeof token !== 'string' || token.length < 20 || token.length > 512) continue;

@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.util.Log;
 import android.webkit.GeolocationPermissions;
 import android.webkit.PermissionRequest;
@@ -49,6 +50,14 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Kilit ekranında/ekran kapalıyken gelen arama (FULL_SCREEN_INTENT)
+        // bu aktiviteyi açtığında ekranı uyandır ve kilit ekranı üzerinde göster.
+        // Android 12+ (API 31) için setShowWhenLocked/setTurnScreenOn çağrıları
+        // manifest showWhenLocked/turnScreenOn ile birlikte garanti sağlar.
+        setShowWhenLocked(true);
+        setTurnScreenOn(true);
+        wakeScreen();
+
         // Yalnizca debug derlemesinde WebView'u Chrome DevTools ile incelemeye
         // izin ver; yayin (release) derlemesinde uzaktan hata ayiklama kapali kalir.
         boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
@@ -232,6 +241,32 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception e) {
                 Log.e(TAG, "Arama bildirim kanalı oluşturma hatası", e);
             }
+        }
+    }
+
+    /** Ekran kapalıyken gelen arama için cihazı kısa süre uyandırır. */
+    @SuppressWarnings("deprecation")
+    private void wakeScreen() {
+        try {
+            PowerManager manager = (PowerManager) getSystemService(POWER_SERVICE);
+            if (manager == null) return;
+            PowerManager.WakeLock wakeLock = manager.newWakeLock(
+                    PowerManager.FULL_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP | PowerManager.ON_AFTER_RELEASE,
+                    "kaytom:incoming-call");
+            wakeLock.acquire(3000);
+        } catch (Exception ignored) {
+            // FULL_WAKE_LOCK yoksa setShowWhenLocked/setTurnScreenOn yine de yeterli
+        }
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra("kaytom_call", false)) {
+            wakeScreen();
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
         }
     }
 }

@@ -51,6 +51,7 @@ public class KaytomCallService extends Service {
         Intent intent = new Intent(context, MainActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         intent.putExtra("kaytom_open", "call");
+        intent.putExtra("kaytom_call", true);
         return PendingIntent.getActivity(context, requestCode, intent, pendingIntentFlags());
     }
 

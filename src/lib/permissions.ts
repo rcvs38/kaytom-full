@@ -23,12 +23,16 @@ interface KaytomPermissionsPlugin {
   batteryOptimization(): Promise<void>
   showIncomingCall(options: { callId: string; caller: string; video: boolean }): Promise<void>
   hideIncomingCall(): Promise<void>
+  /** Android 14+ tam ekran arama izni; gerekmiyorsa settings ekranı açabilir. */
+  fullScreenIntentAccess(): Promise<{ required?: boolean; allowed?: boolean; canOpenSettings?: boolean }>
+  fullScreenIntentStatus(): Promise<{ allowed?: boolean }>
 }
 
 const nativePermissions = registerPlugin<KaytomPermissionsPlugin>('KaytomPermissions')
 
 const REQUESTED_KEY = 'kaytom_startup_permissions_v1'
 const BATTERY_KEY = 'kaytom_battery_optimization_requested_v1'
+const FS_INTENT_KEY = 'kaytom_full_screen_intent_requested_v1'
 
 /** Rehber izni verildiğinde otomatik içe aktarmayı yeniden tetiklemek için kullanılır. */
 export const CONTACTS_PERMISSION_EVENT = 'kaytom_contacts_permission_ready'
@@ -94,6 +98,27 @@ async function requestBatteryOptimizationOnce(): Promise<void> {
   }
 }
 
+async function requestFullScreenIntentOnce(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  try {
+    const status = await nativePermissions.fullScreenIntentStatus()
+    if (status.allowed) return
+  } catch {
+    return
+  }
+  try {
+    if (localStorage.getItem(FS_INTENT_KEY) === '1') return
+  } catch {
+    /* storage unavailable */
+  }
+  try {
+    await nativePermissions.fullScreenIntentAccess()
+    localStorage.setItem(FS_INTENT_KEY, '1')
+  } catch {
+    /* kullanıcı reddettiyse tekrar sorulmaz */
+  }
+}
+
 /**
  * Ana ekran yüklendikten sonra gerekli izinleri sırayla ister. Rehber veya
  * kişi ekleme sırasında izin dialogu gösterilmez. Mikrofon/kamera verilmediyse
@@ -122,6 +147,7 @@ export async function requestStartupPermissions(force = false): Promise<void> {
   }
   await requestNotificationPermission()
   await requestBatteryOptimizationOnce()
+  await requestFullScreenIntentOnce()
 
   if (microphone && camera) {
     try {

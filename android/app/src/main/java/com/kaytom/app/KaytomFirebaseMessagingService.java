@@ -35,7 +35,12 @@ public class KaytomFirebaseMessagingService extends FirebaseMessagingService {
         String type = payload.optString("type", "");
         String callId = payload.optString("callId", "");
         String fromName = payload.optString("fromName", "");
-        boolean video = "video".equals(payload.optString("callKind", ""));
+        // Sunucu FCM v1 "from" ayrılmış anahtarını kullanamıyor; arayan kimliği
+        // "caller" başlığında gelir (geriye dönük uyum için "from" da denenir).
+        if (fromName.isEmpty()) fromName = payload.optString("caller", "");
+        if (fromName.isEmpty()) fromName = payload.optString("from", "");
+        boolean video = "video".equals(payload.optString("callKind", ""))
+                || "video".equals(payload.optString("callType", ""));
 
         if ("call".equals(kind) || "kaytom-call".equals(type)) {
             KaytomCallService.showIncoming(this, callId, fromName, video);

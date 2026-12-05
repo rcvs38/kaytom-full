@@ -1,6 +1,8 @@
 package com.kaytom.app;
 
 import android.Manifest;
+import android.app.Activity;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -10,6 +12,7 @@ import android.os.Build;
 import android.provider.Settings;
 
 import androidx.core.content.ContextCompat;
+import androidx.activity.result.ActivityResult;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -17,6 +20,7 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
@@ -198,6 +202,65 @@ public class KaytomPermissionsPlugin extends Plugin {
             call.resolve();
         } catch (Exception ex) {
             call.reject("notification_failed", ex.getMessage());
+        }
+    }
+
+    /**
+     * Android 14+ tam ekran arama bildirimi (FULL_SCREEN_INTENT) izni.
+     * 'size 0' olmayan kilit ekranı üzerinde tam ekran aktivite açılabilmesi
+     * için kullanıcıdan ayrı bir "Tam Ekran İçerik Anları" (başka uygulamalara
+     * göster) izni gerekir. canUseFullScreenIntent() false ise ayar ekranı açılır.
+     */
+    @PluginMethod
+    public void fullScreenIntentAccess(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                call.resolve(new JSObject().put("required", false));
+                return;
+            }
+            NotificationManager manager =
+                    (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+            boolean allowed = manager != null && manager.canUseFullScreenIntent();
+            if (allowed) {
+                call.resolve(new JSObject().put("required", false));
+                return;
+            }
+            Activity activity = getActivity();
+            if (activity != null) {
+                Intent settings = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+                settings.setData(Uri.parse("package:" + getContext().getPackageName()));
+                startActivityForResult(call, settings, "fullScreenIntentResult");
+            } else {
+                call.resolve(new JSObject().put("required", true).put("canOpenSettings", false));
+            }
+        } catch (Exception ex) {
+            call.reject("full_screen_access_failed", ex.getMessage());
+        }
+    }
+
+    @ActivityCallback
+    private void fullScreenIntentResult(PluginCall call, ActivityResult result) {
+        NotificationManager manager =
+                (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+        boolean allowed = manager != null && manager.canUseFullScreenIntent();
+        call.resolve(new JSObject()
+                .put("required", true)
+                .put("allowed", allowed));
+    }
+
+    /** Android 13+ bildirim (POST_NOTIFICATIONS) izin durumunu döndürür. */
+    @PluginMethod
+    public void fullScreenIntentStatus(PluginCall call) {
+        try {
+            JSObject result = new JSObject();
+            NotificationManager manager =
+                    (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+            boolean allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    || (manager != null && manager.canUseFullScreenIntent());
+            result.put("allowed", allowed);
+            call.resolve(result);
+        } catch (Exception ex) {
+            call.reject("full_screen_status_failed", ex.getMessage());
         }
     }
 

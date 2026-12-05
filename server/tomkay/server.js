@@ -73,7 +73,7 @@ function looksLikePhone(value) {
 }
 // /health yanitinda gorunur: Render'daki canli sunucunun hangi surumu
 // calistirdigini tek istekle dogrulamak icin artirilir.
-const RELAY_VERSION = '2026-12-04.7';
+const RELAY_VERSION = '2026-12-04.8';
 const PROTOCOL = 1;
 const STARTED_AT = Date.now();
 
