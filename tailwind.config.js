@@ -6,10 +6,10 @@ export default {
     extend: {
       colors: {
         brand: {
-          DEFAULT: '#00B4D8',
-          hover: '#0096C7',
-          soft: '#90E0EF',
-          dark: '#0077B6',
+          DEFAULT: '#22C55E',
+          hover: '#16A34A',
+          soft: '#86EFAC',
+          dark: '#15803D',
         },
         surface: 'rgb(var(--surface) / <alpha-value>)',
         panel: 'rgb(var(--panel) / <alpha-value>)',
@@ -20,8 +20,8 @@ export default {
         hoverbg: 'rgb(var(--hoverbg) / <alpha-value>)',
       },
       boxShadow: {
-        soft: '0 10px 30px -12px rgba(0, 119, 182, 0.25)',
-        card: '0 4px 20px -6px rgba(15, 23, 42, 0.18)',
+        soft: '0 10px 30px -12px rgba(34, 197, 94, 0.25)',
+        card: '0 4px 20px -6px rgba(0, 0, 0, 0.5)',
       },
       keyframes: {
         'fade-in': { from: { opacity: '0' }, to: { opacity: '1' } },

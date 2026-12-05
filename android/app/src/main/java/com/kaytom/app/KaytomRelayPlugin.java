@@ -144,13 +144,14 @@ public class KaytomRelayPlugin extends Plugin {
             socket.setReuseAddress(true);
             socket.bind(new InetSocketAddress("0.0.0.0", PORT));
             server = socket;
+            final ServerSocket running = socket;
             acceptThread = new Thread(() -> {
-                while (!server.isClosed()) {
+                while (!running.isClosed()) {
                     try {
-                        Socket client = server.accept();
+                        Socket client = running.accept();
                         handleClient(client);
                     } catch (IOException error) {
-                        if (server.isClosed()) break;
+                        if (running.isClosed()) break;
                         Log.w(TAG, "accept failed: " + error.getMessage());
                     }
                 }

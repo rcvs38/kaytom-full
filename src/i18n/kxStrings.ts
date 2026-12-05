@@ -9,8 +9,22 @@ const S: Record<string, Row> = {
   /* ---------------------------------------------------------------- Gezinme */
   'nav.chats': ['Sohbetler', 'Chats', 'Chats'],
   'nav.updates': ['Güncellemeler', 'Updates', 'Neuigkeiten'],
-  'nav.calls': ['Aramalar', 'Calls', 'Anrufe'],
+  'nav.calls': ['Son Aramalar', 'Recent', 'Zuletzt'],
   'nav.settings': ['Ayarlar', 'Settings', 'Einstellungen'],
+  'nav.keypad': ['Tuş Takımı', 'Keypad', 'Tastenfeld'],
+  'nav.contacts': ['Kişiler', 'Contacts', 'Kontakte'],
+
+  /* ------------------------------------------------------------ Tuş takımı */
+  'keypad.title': ['Tuş Takımı', 'Keypad', 'Tastenfeld'],
+  'keypad.subtitle': ['Numarayı çevir ve ara', 'Dial a number and call', 'Nummer wählen und anrufen'],
+  'keypad.enter': ['Numara gir', 'Enter number', 'Nummer eingeben'],
+  'keypad.enterNumber': ['Numara girmeye başla', 'Start entering a number', 'Beginnen Sie mit der Eingabe'],
+  'keypad.callable': ['ARANABİLİR', 'CALLABLE', 'WÄHLBAR'],
+  'keypad.tooShort': ['Arama için en az 7 rakam gerekli.', 'At least 7 digits are required to call.', 'Zum Anrufen sind mindestens 7 Ziffern erforderlich.'],
+  'keypad.notRegistered': ['Bu numara KAYTOM\'a kayıtlı görünmüyor.', 'This number does not appear to be registered on KAYTOM.', 'Diese Nummer scheint nicht bei KAYTOM registriert zu sein.'],
+  'keypad.selfCall': ['Kendi numaranı arayamazsın.', 'You cannot call your own number.', 'Sie können Ihre eigene Nummer nicht anrufen.'],
+  'keypad.backspace': ['Sil', 'Backspace', 'Löschen'],
+  'keypad.call': ['Ara', 'Call', 'Anrufen'],
   'filters.label': ['Sohbet filtreleri', 'Chat filters', 'Chat-Filter'],
   'filters.all': ['Tümü', 'All', 'Alle'],
   'filters.unread': ['Okunmamış', 'Unread', 'Ungelesen'],

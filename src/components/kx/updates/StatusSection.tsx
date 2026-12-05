@@ -40,7 +40,7 @@ function Ring({ children, unseen, count }: { children: ReactNode; unseen: boolea
       style={segments > 1 ? { background: `conic-gradient(${Array.from({ length: segments }, (_, index) => {
         const start = (index / segments) * 100
         const end = ((index + 1) / segments) * 100 - 2
-        return `${unseen ? '#00B4D8' : '#cbd5e1'} ${start}% ${end}%, transparent ${end}% ${end + 2}%`
+        return `${unseen ? '#22C55E' : '#cbd5e1'} ${start}% ${end}%, transparent ${end}% ${end + 2}%`
       }).join(', ')})` } : undefined}
     >
       <span className="flex h-full w-full items-center justify-center rounded-full border-2 border-surface bg-surface">{children}</span>

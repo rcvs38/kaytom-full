@@ -315,7 +315,7 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
       )}
 
       <div ref={listRef} className={cn('relative flex-1 overflow-y-auto', !wallpaperStyle && 'chat-wallpaper')} style={wallpaperStyle} data-testid="chat-list">
-        <div className="pointer-events-none absolute inset-0 opacity-[0.035]" style={{ backgroundImage: 'radial-gradient(#00B4D8 1px, transparent 1px)', backgroundSize: '22px 22px' }} />
+        <div className="pointer-events-none absolute inset-0 opacity-[0.035]" style={{ backgroundImage: 'radial-gradient(#22C55E 1px, transparent 1px)', backgroundSize: '22px 22px' }} />
         <div className="relative min-h-full pb-4 pt-5">
           {filtered.length === 0 && (
             <div className="flex flex-col items-center px-6 py-16 text-center">

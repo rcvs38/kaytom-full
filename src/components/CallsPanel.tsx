@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowDownLeft, ArrowUpRight, Link2, Phone, PhoneMissed, Trash2, Video } from 'lucide-react'
+import { Link2, Phone, Search, Trash2, Video } from 'lucide-react'
 import { useApp } from '../lib/AppContext'
 import { useCall } from '../lib/CallContext'
 import type { CallLogEntry } from '../lib/callHistory'
 import { cn, formatDateTime } from '../lib/utils'
+import { Avatar } from './Avatar'
 import { CallLinkSheet } from './kx/CallLinkSheet'
 import { useToast } from './Toast'
 
@@ -37,18 +38,24 @@ function durationLabel(seconds: number): string {
 
 export function CallsPanel({ open, onClose, embedded = false, incomingLink, onLinkHandled }: Props) {
   const { t } = useTranslation()
-  const { conversations, setActiveId } = useApp()
+  const { conversations, users, setActiveId } = useApp()
   const { callHistory, removeCallHistoryEntry, clearCallHistory, startCall, startDirectCall } = useCall()
   const { show } = useToast()
   const [linkOpen, setLinkOpen] = useState(false)
   const [filter, setFilter] = useState<'all' | 'missed'>('all')
+  const [query, setQuery] = useState('')
 
   const rows = useMemo(
     () =>
       [...callHistory]
         .sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime())
-        .filter((entry) => filter === 'all' || (entry.direction === 'incoming' && (entry.outcome === 'missed' || entry.outcome === 'declined'))),
-    [callHistory, filter],
+        .filter((entry) => filter === 'all' || (entry.direction === 'incoming' && (entry.outcome === 'missed' || entry.outcome === 'declined')))
+        .filter((entry) => {
+          const needle = query.trim().toLocaleLowerCase()
+          if (!needle) return true
+          return [entry.peerName, entry.peerPhone].filter(Boolean).some((value) => value!.toLocaleLowerCase().includes(needle))
+        }),
+    [callHistory, filter, query],
   )
 
   if (!open) return null
@@ -72,8 +79,8 @@ export function CallsPanel({ open, onClose, embedded = false, incomingLink, onLi
   }
 
   return (
-    <div className="flex h-full flex-col bg-surface" data-testid="calls-panel">
-      <div className="safe-top sticky top-0 z-10 border-b border-line bg-surface px-4 pb-3 pt-4">
+    <div className="flex h-full flex-col bg-panel" data-testid="calls-panel">
+      <div className="safe-top sticky top-0 z-10 border-b border-line bg-panel px-4 pb-3 pt-4">
         <div className="flex items-center gap-3">
           {!embedded && (
             <button type="button" className="icon-btn md:hidden" onClick={onClose} aria-label={t('common.close')}>
@@ -126,6 +133,16 @@ export function CallsPanel({ open, onClose, embedded = false, incomingLink, onLi
             </button>
           ))}
         </div>
+        {/* Yuvarlatılmış arama çubuğu */}
+        <div className="relative mt-3">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+          <input
+            className="w-full rounded-full border border-line bg-[#2E2C48] py-2.5 pl-9 pr-3 text-sm text-white outline-none transition placeholder:text-muted/80 focus:border-brand focus:ring-2 focus:ring-brand/20"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t('common.search')}
+          />
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto">
@@ -139,48 +156,43 @@ export function CallsPanel({ open, onClose, embedded = false, incomingLink, onLi
           ) : (
             rows.map((entry) => {
               const missed = entry.direction === 'incoming' && (entry.outcome === 'missed' || entry.outcome === 'declined')
-              const DirectionIcon = missed ? PhoneMissed : entry.direction === 'incoming' ? ArrowDownLeft : ArrowUpRight
-              const KindIcon = entry.kind === 'video' ? Video : Phone
               const callable = !entry.peerId.startsWith('link:')
+              const peerUser = users.find((u) => u.id === entry.peerId)
               return (
                 <div key={entry.id} className="group flex items-center gap-2 border-b border-line/70 px-4 py-3 transition hover:bg-hoverbg" data-testid="call-row">
                   <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => void redial(entry)}>
-                    <span
-                      className={cn(
-                        'flex h-10 w-10 shrink-0 items-center justify-center rounded-full',
-                        missed ? 'bg-rose-500/10 text-rose-500' : 'bg-brand/10 text-brand',
+                    <span className={cn('relative', missed && 'opacity-80')}>
+                      <Avatar src={peerUser?.avatarUrl} name={entry.peerName || '?'} size="md" />
+                      {missed && (
+                        <span className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#EF4444] text-[8px] font-bold text-white">!</span>
                       )}
-                    >
-                      <DirectionIcon className="h-5 w-5" />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1.5">
-                        <span className={cn('truncate text-sm font-semibold', missed && 'text-rose-500')}>{entry.peerName || entry.peerPhone || t('calls.unknown')}</span>
-                        <KindIcon className="h-3.5 w-3.5 shrink-0 text-muted" />
+                        <span className={cn('truncate text-sm font-semibold text-white', missed && 'text-[#EF4444]')}>
+                          {entry.peerName || entry.peerPhone || t('calls.unknown')}
+                        </span>
+                        {entry.kind === 'video' && <Video className="h-3.5 w-3.5 shrink-0 text-muted" />}
                       </span>
+                      <span className="mt-0.5 block truncate text-[11px] text-muted">{entry.peerPhone || directionLabel(entry, t)}</span>
                       <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
                         <span>{directionLabel(entry, t)}</span>
-                        <span>·</span>
-                        <span>{t(entry.kind === 'video' ? 'calls.video' : 'calls.audio')}</span>
-                        <span>·</span>
+                        <span className="text-white/30">·</span>
                         <span>{formatDateTime(entry.startedAt)}</span>
                         {entry.outcome === 'answered' && (
                           <>
-                            <span>·</span>
+                            <span className="text-white/30">·</span>
                             <span>{durationLabel(entry.durationSeconds)}</span>
                           </>
                         )}
                       </span>
-                      {entry.peerPhone && entry.peerName && entry.peerPhone !== entry.peerName && (
-                        <span className="mt-0.5 block truncate text-[11px] text-muted">{entry.peerPhone}</span>
-                      )}
                     </span>
                   </button>
                   {callable && (
                     <>
                       <button
                         type="button"
-                        className="icon-btn shrink-0 text-emerald-500"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#22C55E] text-white transition hover:bg-[#16A34A]"
                         onClick={() => void redial(entry, 'audio')}
                         aria-label={t('call.startAudio')}
                         title={t('call.startAudio')}
@@ -190,7 +202,7 @@ export function CallsPanel({ open, onClose, embedded = false, incomingLink, onLi
                       </button>
                       <button
                         type="button"
-                        className="icon-btn shrink-0 text-brand"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line text-brand transition hover:bg-hoverbg"
                         onClick={() => void redial(entry, 'video')}
                         aria-label={t('call.startVideo')}
                         title={t('call.startVideo')}

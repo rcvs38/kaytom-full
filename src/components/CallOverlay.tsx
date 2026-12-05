@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Bluetooth, Camera, Check, Mic, MicOff, Pause, PhoneIncoming, PhoneOff, Play, ScreenShare, ScreenShareOff, Search, UserPlus, Video, VideoOff, Volume2, VolumeX, X } from 'lucide-react'
+import { Bluetooth, Camera, Check, MessageCircle, Mic, MicOff, Pause, PhoneIncoming, PhoneOff, Play, ScreenShare, ScreenShareOff, Search, UserPlus, Video, VideoOff, Volume2, VolumeX, X } from 'lucide-react'
 import { useApp } from '../lib/AppContext'
 import { useCall } from '../lib/CallContext'
 import { setSpeakerphone } from '../lib/permissions'
@@ -168,7 +168,7 @@ export function CallOverlay() {
       <div
         key={participant.id}
         className={cn(
-          'relative flex min-h-[170px] items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-slate-900/80 sm:min-h-[220px]',
+          'relative flex min-h-[170px] items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-[#32304D]/80 sm:min-h-[220px]',
           connected && 'ring-1 ring-brand/40',
         )}
       >
@@ -223,13 +223,14 @@ export function CallOverlay() {
   }
 
   return (
-    <div className="fixed inset-0 z-[70] flex flex-col bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-white">
+    <div className="fixed inset-0 z-[70] flex flex-col bg-gradient-to-b from-[#242238] via-[#242238] to-[#2B2942] text-white">
       <header className="safe-top flex items-center gap-3 border-b border-white/10 px-4 py-3 sm:px-6">
         <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-gradient font-black">K</div>
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-bold sm:text-base">
             {incoming ? caller?.name ?? t('common.unknownUser') : call.isGroup ? t('call.groupTitle') : t(call.kind === 'video' ? 'call.videoTitle' : 'call.audioTitle')}
           </h2>
+          <p className="truncate text-xs text-white/60">{users.find((u) => u.id === caller?.id)?.phone ?? ''}</p>
           <p className="flex items-center gap-1.5 text-xs text-white/60">
             {incoming && <PhoneIncoming className="h-3.5 w-3.5" />}
             {statusLabel}
@@ -242,15 +243,39 @@ export function CallOverlay() {
       </header>
 
       {incoming ? (
-        <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-          <Avatar src={caller?.avatarUrl} name={caller?.name ?? 'K'} size="xl" />
+        <div className="flex flex-1 flex-col items-center justify-center px-6 pb-10 text-center">
+          <Avatar src={caller?.avatarUrl} name={caller?.name ?? 'K'} size="3xl" />
           <h3 className="mt-5 text-2xl font-bold">{caller?.name ?? t('common.unknownUser')}</h3>
+          <p className="mt-1 text-sm text-white/60">{users.find((u) => u.id === caller?.id)?.phone ?? ''}</p>
           <p className="mt-2 text-sm text-white/60">{t('call.incomingDesc')}</p>
-          <div className="mt-9 flex items-center gap-6">
+          {/* Kısayollar: Sessize Al / Hatırlat ve Hızlı Mesajla Yanıtla */}
+          <div className="mt-8 flex items-center gap-4">
+            <button
+              type="button"
+              className="flex flex-col items-center gap-1.5 text-white/70 transition hover:text-white"
+              aria-label="snooze"
+            >
+              <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10">
+                <VolumeX className="h-5 w-5" />
+              </span>
+              <span className="text-[10px]">{t('call.mute')}</span>
+            </button>
+            <button
+              type="button"
+              className="flex flex-col items-center gap-1.5 text-white/70 transition hover:text-white"
+              aria-label="quick-reply"
+            >
+              <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10">
+                <MessageCircle className="h-5 w-5" />
+              </span>
+              <span className="text-[10px]">{t('call.quickReply')}</span>
+            </button>
+          </div>
+          <div className="mt-8 flex items-center gap-7">
             <button
               type="button"
               onClick={() => void declineCall()}
-              className="flex h-16 w-16 flex-col items-center justify-center gap-1 rounded-full bg-rose-500 text-white shadow-lg transition hover:bg-rose-600"
+              className="flex h-16 w-16 flex-col items-center justify-center gap-1 rounded-full bg-[#EF4444] text-white shadow-lg transition hover:bg-[#DC2626]"
               aria-label={t('call.decline')}
             >
               <PhoneOff className="h-6 w-6" />
@@ -259,7 +284,7 @@ export function CallOverlay() {
             <button
               type="button"
               onClick={() => void acceptCall()}
-              className="flex h-16 w-16 flex-col items-center justify-center gap-1 rounded-full bg-emerald-500 text-white shadow-lg transition hover:bg-emerald-600"
+              className="flex h-16 w-16 flex-col items-center justify-center gap-1 rounded-full bg-[#22C55E] text-white shadow-lg transition hover:bg-[#16A34A]"
               aria-label={t('call.accept')}
             >
               {call.kind === 'video' ? <Video className="h-6 w-6" /> : <Mic className="h-6 w-6" />}
@@ -290,93 +315,122 @@ export function CallOverlay() {
               {t('call.heldBanner')}
             </div>
           )}
-          <footer className="safe-bottom flex flex-wrap items-center justify-center gap-2.5 border-t border-white/10 bg-black/20 px-3 py-4 sm:gap-3 sm:px-4 sm:py-5">
-            <button
-              type="button"
-              onClick={toggleMute}
-              className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', muted ? 'bg-white text-slate-900' : 'bg-white/10 hover:bg-white/20')}
-              aria-label={t('call.mute')}
-            >
-              {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-            </button>
-            <button
-              type="button"
-              disabled={call.kind !== 'video'}
-              onClick={toggleVideo}
-              className={cn('flex h-12 w-12 items-center justify-center rounded-full transition disabled:opacity-30', videoEnabled ? 'bg-white/10 hover:bg-white/20' : 'bg-white text-slate-900')}
-              aria-label={t('call.camera')}
-            >
-              {videoEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
-            </button>
-            <button
-              type="button"
-              disabled={call.kind !== 'video' || !videoEnabled}
-              onClick={flipCamera}
-              className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20 disabled:opacity-30"
-              aria-label={t('call.flipCamera')}
-              title={t('call.flipCamera')}
-            >
-              <Camera className="h-5 w-5" />
-            </button>
-            <button
-              type="button"
-              onClick={toggleSpeaker}
-              className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', speakerEnabled ? 'bg-white/10 hover:bg-white/20' : 'bg-white text-slate-900')}
-              aria-label={t('call.speaker')}
-            >
-              {speakerEnabled ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setBtOpen(true)}
-              className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', btOpen || audioDeviceId >= 0 ? 'bg-brand text-white' : 'bg-white/10 hover:bg-white/20')}
-              aria-label={t('call.bluetooth')}
-              title={t('call.bluetooth')}
-            >
-              <Bluetooth className="h-5 w-5" />
-            </button>
-            <button
-              type="button"
-              onClick={toggleHold}
-              className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', held ? 'bg-white text-slate-900' : 'bg-white/10 hover:bg-white/20')}
-              aria-label={t('call.hold')}
-              title={t('call.hold')}
-            >
-              {held ? <Play className="h-5 w-5" /> : <Pause className="h-5 w-5" />}
-            </button>
-            {call.status === 'active' && (
+          <footer className="safe-bottom flex flex-col items-center gap-3 border-t border-white/10 bg-[#1E1D30]/60 px-4 py-4">
+            {/* 1. Satır: Bluetooth · Kişiler/Ekle · Kamerayı Çevir */}
+            <div className="flex items-center justify-center gap-8">
+              <button
+                type="button"
+                onClick={() => setBtOpen(true)}
+                className={cn('flex flex-col items-center gap-1', audioDeviceId >= 0 || btOpen ? 'text-brand' : 'text-white')}
+                aria-label={t('call.bluetooth')}
+                title={t('call.bluetooth')}
+              >
+                <span className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', audioDeviceId >= 0 || btOpen ? 'bg-brand/25' : 'bg-white/10 hover:bg-white/20')}>
+                  <Bluetooth className="h-5 w-5" />
+                </span>
+                <span className="text-[10px] text-white/70">{t('call.bluetooth')}</span>
+              </button>
+              {call.status === 'active' && (
+                <button
+                  type="button"
+                  onClick={() => setAddOpen(true)}
+                  className="flex flex-col items-center gap-1 text-white"
+                  aria-label={t('call.addParticipant')}
+                  title={t('call.addParticipant')}
+                >
+                  <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20">
+                    <UserPlus className="h-5 w-5" />
+                  </span>
+                  <span className="text-[10px] text-white/70">{t('call.addParticipant')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={call.kind !== 'video' || !videoEnabled}
+                onClick={flipCamera}
+                className="flex flex-col items-center gap-1 text-white disabled:opacity-30"
+                aria-label={t('call.flipCamera')}
+                title={t('call.flipCamera')}
+              >
+                <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20">
+                  <Camera className="h-5 w-5" />
+                </span>
+                <span className="text-[10px] text-white/70">{t('call.flipCamera')}</span>
+              </button>
+            </div>
+            {/* 2. Satır: Mikrofon (Mute) · Görüntülüye Geç (Video) · Duraklat (Hold) */}
+            <div className="flex items-center justify-center gap-8">
+              <button
+                type="button"
+                onClick={toggleMute}
+                className="flex flex-col items-center gap-1 text-white"
+                aria-label={t('call.mute')}
+              >
+                <span className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', muted ? 'bg-brand text-white' : 'bg-white/10 hover:bg-white/20')}>
+                  {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                </span>
+                <span className="text-[10px] text-white/70">{muted ? t('call.unmute') : t('call.mute')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={call.kind !== 'video'}
+                onClick={toggleVideo}
+                className="flex flex-col items-center gap-1 text-white disabled:opacity-30"
+                aria-label={t('call.camera')}
+              >
+                <span className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', !videoEnabled ? 'bg-brand text-white' : 'bg-white/10 hover:bg-white/20')}>
+                  {videoEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
+                </span>
+                <span className="text-[10px] text-white/70">{videoEnabled ? t('call.videoOff') : t('call.videoOn')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleHold}
+                className="flex flex-col items-center gap-1 text-white"
+                aria-label={t('call.hold')}
+                title={t('call.hold')}
+              >
+                <span className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', held ? 'bg-brand text-white' : 'bg-white/10 hover:bg-white/20')}>
+                  {held ? <Play className="h-5 w-5" /> : <Pause className="h-5 w-5" />}
+                </span>
+                <span className="text-[10px] text-white/70">{held ? t('call.resume') : t('call.hold')}</span>
+              </button>
+            </div>
+            {/* En alt satır: Hoparlör (sol) · Sonlandır (orta) · Tuş Takımı/Sohbet (sağ) */}
+            <div className="mt-1 flex w-full max-w-md items-center justify-between">
+              <button
+                type="button"
+                onClick={toggleSpeaker}
+                className="flex flex-col items-center gap-1 text-white"
+                aria-label={t('call.speaker')}
+              >
+                <span className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', speakerEnabled ? 'bg-brand text-white' : 'bg-white/10 hover:bg-white/20')}>
+                  {speakerEnabled ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
+                </span>
+                <span className="text-[10px] text-white/70">{t('call.speaker')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void endCall()}
+                className="flex h-16 w-16 flex-col items-center justify-center gap-1 rounded-full bg-[#EF4444] text-white transition hover:bg-[#DC2626]"
+                aria-label={t('call.end')}
+              >
+                <PhoneOff className="h-6 w-6" />
+                <span className="text-[9px]">{t('call.end')}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => (screenSharing ? stopScreenShare() : void startScreenShare())}
-                className={cn(
-                  'flex h-12 w-12 items-center justify-center rounded-full transition',
-                  screenSharing ? 'bg-brand text-white' : 'bg-white/10 hover:bg-white/20',
-                )}
+                className="flex flex-col items-center gap-1 text-white"
                 aria-label={screenSharing ? t('kx.call.stopShare') : t('kx.call.shareScreen')}
                 title={screenSharing ? t('kx.call.stopShare') : t('kx.call.shareScreen')}
               >
-                {screenSharing ? <ScreenShareOff className="h-5 w-5" /> : <ScreenShare className="h-5 w-5" />}
+                <span className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', screenSharing ? 'bg-brand text-white' : 'bg-white/10 hover:bg-white/20')}>
+                  {screenSharing ? <ScreenShareOff className="h-5 w-5" /> : <ScreenShare className="h-5 w-5" />}
+                </span>
+                <span className="text-[10px] text-white/70">{screenSharing ? t('kx.call.stopShare') : t('kx.call.shareScreen')}</span>
               </button>
-            )}
-            {call.status === 'active' && (
-              <button
-                type="button"
-                onClick={() => setAddOpen(true)}
-                className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20"
-                aria-label={t('call.addParticipant')}
-                title={t('call.addParticipant')}
-              >
-                <UserPlus className="h-5 w-5" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void endCall()}
-              className="flex h-12 w-16 items-center justify-center rounded-full bg-rose-500 text-white transition hover:bg-rose-600"
-              aria-label={t('call.end')}
-            >
-              <PhoneOff className="h-5 w-5" />
-            </button>
+            </div>
           </footer>
 
           {addOpen && (

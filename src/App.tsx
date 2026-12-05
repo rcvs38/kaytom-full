@@ -39,6 +39,7 @@ import { Sidebar } from './components/Sidebar'
 import { WelcomeScreen } from './components/WelcomeScreen'
 import { ChatLockSecretDialog } from './components/kx/ChatLockDialogs'
 import { MainNav, type MainTab } from './components/kx/MainNav'
+import { Keypad } from './components/kx/Keypad'
 import { SettingsHub } from './components/kx/settings/SettingsHub'
 import { TwoStepGate } from './components/kx/TwoStepGate'
 import { UpdatesPanel } from './components/kx/updates/UpdatesPanel'
@@ -380,6 +381,8 @@ export default function App() {
                   onLinkHandled={() => setIncomingCallLink('')}
                 />
               )}
+              {tab === 'keypad' && <Keypad embedded />}
+              {tab === 'contacts' && <ContactsPanel open embedded onClose={() => setTab('chats')} />}
               {tab === 'settings' && (
                 <SettingsHub
                   onAdvanced={() => setSettingsOpen(true)}

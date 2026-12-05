@@ -344,12 +344,12 @@ export function ContactsPanel({ open, onClose, embedded = false }: Props) {
                   </button>
                   <button
                     type="button"
-                    className="icon-btn"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#22C55E] text-white transition hover:bg-[#16A34A]"
                     onClick={() => void callContact(contact, 'audio')}
                     title={t('contacts.callAudio')}
                     aria-label={t('contacts.callAudio')}
                   >
-                    <Phone className="h-4 w-4 text-emerald-500" />
+                    <Phone className="h-4 w-4" />
                   </button>
                   <button
                     type="button"

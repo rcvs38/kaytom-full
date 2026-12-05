@@ -1,15 +1,20 @@
 import { useTranslation } from 'react-i18next'
-import { CircleDashed, MessageCircle, Phone, Settings } from 'lucide-react'
+import { CircleDashed, Grid3x3, MessageCircle, Phone, Settings, Users } from 'lucide-react'
 import { cn } from '../../lib/utils'
 
-export type MainTab = 'chats' | 'updates' | 'calls' | 'settings'
+export type MainTab = 'chats' | 'updates' | 'calls' | 'settings' | 'keypad' | 'contacts'
 
 const TABS: Array<{ id: MainTab; icon: typeof MessageCircle; key: string }> = [
-  { id: 'chats', icon: MessageCircle, key: 'kx.nav.chats' },
-  { id: 'updates', icon: CircleDashed, key: 'kx.nav.updates' },
   { id: 'calls', icon: Phone, key: 'kx.nav.calls' },
+  { id: 'keypad', icon: Grid3x3, key: 'kx.nav.keypad' },
+  { id: 'contacts', icon: Users, key: 'kx.nav.contacts' },
+  { id: 'chats', icon: MessageCircle, key: 'kx.nav.chats' },
   { id: 'settings', icon: Settings, key: 'kx.nav.settings' },
+  { id: 'updates', icon: CircleDashed, key: 'kx.nav.updates' },
 ]
+
+/** Masaüstü kenar panelinde görünen tüm sekmeler (güncellemeler dahil). */
+const RAIL_TABS: Array<{ id: MainTab; icon: typeof MessageCircle; key: string }> = TABS
 
 interface Props {
   tab: MainTab
@@ -29,14 +34,14 @@ export function MainNav({ tab, onTab, badges, variant }: Props) {
       className={cn(
         'shrink-0 border-line bg-surface',
         bottom
-          ? 'safe-bottom grid grid-cols-4 border-t px-1 pt-1.5 md:hidden'
+          ? 'safe-bottom grid grid-cols-6 border-t px-1 pt-1.5 md:hidden'
           : 'hidden w-[76px] flex-col items-center gap-2 border-r px-1.5 py-4 md:flex',
       )}
     >
       {!bottom && (
         <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-brand-gradient text-lg font-black text-white shadow-soft">K</div>
       )}
-      {TABS.map(({ id, icon: Icon, key }) => {
+      {(bottom ? TABS : RAIL_TABS).map(({ id, icon: Icon, key }) => {
         const active = tab === id
         const badge = badges[id] ?? 0
         return (

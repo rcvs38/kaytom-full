@@ -3,7 +3,7 @@ import { cn } from '../lib/utils'
 interface AvatarProps {
   src?: string
   name: string
-  size?: 'sm' | 'md' | 'lg' | 'xl'
+  size?: 'sm' | 'md' | 'lg' | 'xl' | '3xl'
   online?: boolean
   className?: string
 }
@@ -13,6 +13,7 @@ const sizes = {
   md: 'h-12 w-12 text-sm',
   lg: 'h-16 w-16 text-lg',
   xl: 'h-28 w-28 text-3xl',
+  '3xl': 'h-40 w-40 text-5xl',
 }
 
 export function Avatar({ src, name, size = 'md', online, className }: AvatarProps) {
