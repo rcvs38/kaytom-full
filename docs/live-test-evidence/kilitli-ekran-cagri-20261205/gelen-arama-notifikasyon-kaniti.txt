@@ -1,0 +1,17 @@
+KAYTOM — Gerçek canlı aramada (ekran KAPALI/Doze) cihazda oluşan GELEN ARAMA bildirimi — dumpsys notification çıktısı
+Kayıt anı: 2026-12-05 ~16:36, callId=e16699843040058e61b57035, arayan=user_pc_bf0fe51d6a24, hedef=+4917682235965 (benim telefonum, SM-S938B)
+(Tüm aramalarda: call_start deliveredInstant=true fcmTokenPresent=true; fcm_push_outcome sent=1 ok=true status=200)
+
+NotificationRecord(pkg=com.kaytom.app ...)
+Notification(channel=kaytom_call_channel ... flags=ONGOING_EVENT|NO_CLEAR|LOCAL_ONLY|GROUP_SUMMARY|AUTOGROUP_SUMMARY vis=PUBLIC)
+effectiveNotificationChannel=NotificationChannel{
+  mId='kaytom_call_channel',
+  mName=KAYTOM Aramaları,
+  mImportance=4,                       <-- HIGH öncelik
+  mBypassDnd=false,
+  mLockscreenVisibility=-1000,         <-- kilit ekranında görünür
+  mSound=content://settings/system/notification_sound,   <-- zil/uyarı sesi
+  mLights=true, mLightColor=-16730920,
+  mVibrationEnabled=true,
+  mAudioAttributes=...usage=USAGE_NOTIFICATION content=CONTENT_TYPE_SONIFICATION...,
+}
