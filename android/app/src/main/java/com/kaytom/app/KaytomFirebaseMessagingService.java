@@ -55,14 +55,16 @@ public class KaytomFirebaseMessagingService extends FirebaseMessagingService {
     }
 
     private void showMessage(String title, String body) {
-        KaytomCallService.ensureChannel(this);
+        KaytomCallService.ensureMessageChannel(this);
+        // Özel mesaj sesi seçildiyse sürümlü kanal kullanılır.
+        String channelId = KaytomCallService.messageSoundChannelId(this);
         Intent intent = new Intent(this, MainActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         intent.putExtra("kaytom_open", "chat");
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent open = PendingIntent.getActivity(this, 9112, intent, flags);
-        Notification notification = new NotificationCompat.Builder(this, KaytomCallService.CHANNEL_ID)
+        Notification notification = new NotificationCompat.Builder(this, channelId)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentTitle(title == null || title.isEmpty() ? "KAYTOM" : title)
                 .setContentText(body)

@@ -37,7 +37,7 @@ interface KaytomUpdaterPlugin {
 const nativeUpdater = registerPlugin<KaytomUpdaterPlugin>('KaytomUpdater')
 
 const SEEN_KEY = 'kaytom_update_seen_v1'
-const DEFAULT_VERSION = '1.0.3'
+const DEFAULT_VERSION = '1.0.4'
 const UPDATE_EVENT = 'kaytom:app-update'
 
 /** Sunucunun buildCode türetmesiyle aynı: "1.0.0" -> 10000. */

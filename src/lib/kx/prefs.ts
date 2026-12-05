@@ -4,7 +4,16 @@ export type Visibility = 'everyone' | 'contacts' | 'nobody'
 export type FontSize = 'sm' | 'md' | 'lg'
 export type WallpaperKind = 'default' | 'color' | 'gradient' | 'custom'
 export type MessageToneId = 'classic' | 'chime' | 'bubble' | 'bell' | 'drop' | 'none'
-export type CallToneId = 'classic' | 'digital' | 'melody'
+export type CallToneId = 'classic' | 'digital' | 'melody' | 'modern' | 'business'
+
+/** Kullanıcının cihazından seçilen özel ses referansı. */
+export interface CustomSoundRef {
+  /** Android: FileProvider content:// URI · Web/PC: `kx:<IndexedDB anahtarı>` */
+  uri: string
+  name: string
+  mime: string
+  size: number
+}
 
 export interface DownloadSet {
   photos: boolean
@@ -45,6 +54,10 @@ export interface KxPrefs {
     messages: boolean
     groups: boolean
     calls: boolean
+    /** Kullanıcının cihazından seçilen özel arama zil sesi (varsa callTone'u ezer). */
+    callCustom: CustomSoundRef | null
+    /** Kullanıcının cihazından seçilen özel mesaj/bildirim sesi (varsa messageTone'u ezer). */
+    messageCustom: CustomSoundRef | null
   }
   data: {
     mobile: DownloadSet
@@ -88,6 +101,8 @@ function defaults(): KxPrefs {
       messages: true,
       groups: true,
       calls: true,
+      callCustom: null,
+      messageCustom: null,
     },
     data: {
       mobile: { photos: true, audio: true, video: false, documents: false },

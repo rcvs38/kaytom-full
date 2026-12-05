@@ -21,6 +21,7 @@ import androidx.core.app.NotificationCompat;
  */
 public class KaytomCallService extends Service {
     public static final String CHANNEL_ID = "kaytom_call_channel";
+    public static final String MESSAGE_CHANNEL_ID = "kaytom_message_channel";
     private static final int ONGOING_NOTIFICATION_ID = 9101;
     private static final int INCOMING_NOTIFICATION_ID = 9102;
     private static final String WAKE_LOCK_TAG = "Kaytom:CallSignaling";
@@ -39,6 +40,36 @@ public class KaytomCallService extends Service {
                 manager.createNotificationChannel(channel);
             }
         }
+    }
+
+    public static void ensureMessageChannel(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager =
+                    (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null && manager.getNotificationChannel(MESSAGE_CHANNEL_ID) == null) {
+                NotificationChannel channel = new NotificationChannel(
+                        MESSAGE_CHANNEL_ID, "KAYTOM Mesajlar", NotificationManager.IMPORTANCE_HIGH);
+                channel.setDescription("Yeni mesaj ve bildirimler");
+                channel.enableVibration(true);
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    /**
+     * Gelen arama bildiriminde kullanılacak kanal: kullanıcı özel bir ses
+     * seçtiyse sürümlü dinamik kanal (kaytom_call_channel_<hash>), yoksa temel
+     * kanal. Kanal silinmişse temel kanala güvenli şekilde düşülür.
+     */
+    public static String callSoundChannelId(Context context) {
+        String custom = KaytomSoundsPlugin.storedCallChannel(context);
+        return custom != null ? custom : CHANNEL_ID;
+    }
+
+    /** Mesaj/bildirim bildirimi için kullanılacak kanal. */
+    public static String messageSoundChannelId(Context context) {
+        String custom = KaytomSoundsPlugin.storedMessageChannel(context);
+        return custom != null ? custom : MESSAGE_CHANNEL_ID;
     }
 
     private static int pendingIntentFlags() {
@@ -70,10 +101,13 @@ public class KaytomCallService extends Service {
 
     public static void showIncoming(Context context, String callId, String caller, boolean video) {
         ensureChannel(context);
+        // Özel ses seçildiyse sürümlü kanal, değilse temel kanal kullanılır.
+        // Kanal sesi (setSound) kilitli ekranda bile seçilen tonu çalar.
+        String channelId = callSoundChannelId(context);
         PendingIntent open = openAppIntent(context, 9111);
         String title = video ? "Gelen görüntülü arama" : "Gelen sesli arama";
         String text = caller == null || caller.trim().isEmpty() ? "KAYTOM" : caller;
-        Notification notification = new NotificationCompat.Builder(context, CHANNEL_ID)
+        Notification notification = new NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle(title)
                 .setContentText(text)
@@ -82,6 +116,7 @@ public class KaytomCallService extends Service {
                 .setCategory(Notification.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                // Kanal (API 26+) sesi yönetir; eski sürümlerde bu fallback çalar.
                 .setSound(Settings.System.DEFAULT_RINGTONE_URI)
                 .setVibrate(new long[]{0, 500, 200, 500})
                 .setContentIntent(open)

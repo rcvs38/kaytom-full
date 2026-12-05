@@ -1,18 +1,27 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Bell, BellRing, Eye, MessageSquare, Phone, Play, ShieldCheck, Smartphone, Users, Volume2 } from 'lucide-react'
+import { Bell, BellRing, Eye, MessageSquare, Music4, Pause, Phone, Play, RotateCcw, ShieldCheck, Smartphone, Upload, Users, Volume2 } from 'lucide-react'
 import { Capacitor } from '@capacitor/core'
 import { useApp } from '../../../lib/AppContext'
 import { openAutoStartSettings } from '../../../lib/permissions'
 import { requestNotificationPermission } from '../../../lib/notifications'
-import { patchKxPrefs, useKxPrefs, type CallToneId, type MessageToneId } from '../../../lib/kx/prefs'
+import { patchKxPrefs, useKxPrefs, type CallToneId, type CustomSoundRef, type MessageToneId } from '../../../lib/kx/prefs'
 import { previewCallTone, previewMessageTone, vibrate, MESSAGE_VIBRATION, CALL_VIBRATION } from '../../../lib/kx/tones'
+import {
+  applyCallSound,
+  applyMessageSound,
+  pickCustomAudio,
+  previewCustomSound,
+  resetCallSoundNative,
+  resetMessageSoundNative,
+  stopCustomPreview,
+} from '../../../lib/kaytomSounds'
 import { cn } from '../../../lib/utils'
 import { useToast } from '../../Toast'
 import { Card, PageHeader, ToggleRow } from '../ui'
 
 const MESSAGE_TONES: MessageToneId[] = ['classic', 'chime', 'bubble', 'bell', 'drop', 'none']
-const CALL_TONES: CallToneId[] = ['classic', 'digital', 'melody']
+const CALL_TONES: CallToneId[] = ['classic', 'modern', 'melody', 'business', 'digital']
 
 function TonePicker<T extends string>({
   title,
@@ -68,12 +77,79 @@ function TonePicker<T extends string>({
   )
 }
 
+/** Kullanıcının cihazından seçilen özel ses alanı (seç, önizle, kaldır). */
+function CustomSoundArea({
+  kind,
+  soundRef,
+  busy,
+  playing,
+  onPick,
+  onRemove,
+  onTogglePreview,
+  pickLabel,
+}: {
+  kind: 'call' | 'message'
+  soundRef: CustomSoundRef | null
+  busy: boolean
+  playing: boolean
+  onPick: () => void
+  onRemove: () => void
+  onTogglePreview: () => void
+  pickLabel: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="mb-4 rounded-xl border border-line p-3" data-testid={`custom-sound-${kind}`}>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <span className="flex items-center gap-1.5 text-xs font-semibold text-muted">
+          <Music4 className="h-3.5 w-3.5" /> {t('kx.notifications.customBadge')}
+        </span>
+        {soundRef && (
+          <span className="rounded-full bg-brand/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand">
+            {t('kx.notifications.customBadge')}
+          </span>
+        )}
+      </div>
+
+      {soundRef ? (
+        <div className="mb-2 flex items-center gap-2 rounded-lg bg-hoverbg px-2 py-1.5">
+          <span className="min-w-0 flex-1 truncate text-xs font-semibold">{t('kx.notifications.customSelected', { name: soundRef.name })}</span>
+          <button
+            type="button"
+            className="icon-btn h-8 w-8"
+            title={playing ? t('kx.notifications.stopPreview') : t('kx.notifications.playPreview')}
+            onClick={onTogglePreview}
+            data-testid={`custom-sound-${kind}-preview`}
+          >
+            {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+          </button>
+          <button type="button" className="icon-btn h-8 w-8 text-rose-500" title={t('kx.notifications.removeCustom')} onClick={onRemove} data-testid={`custom-sound-${kind}-remove`}>
+            <span aria-hidden="true" className="text-base leading-none">×</span>
+          </button>
+        </div>
+      ) : (
+        <p className="mb-2 text-[11px] text-muted">{t('kx.notifications.noCustomSound')}</p>
+      )}
+
+      <button type="button" disabled={busy} onClick={onPick} className="btn-ghost w-full border border-line text-xs" data-testid={`custom-sound-${kind}-pick`}>
+        <Upload className="mr-1 h-3.5 w-3.5" />
+        {busy ? t('common.loading') : pickLabel}
+      </button>
+    </div>
+  )
+}
+
 export function NotificationsPage({ onBack }: { onBack: () => void }) {
   const { t } = useTranslation()
   const { show } = useToast()
   const { soundEnabled, setSoundEnabled, notificationsEnabled, setNotificationsEnabled, settings } = useApp()
   const prefs = useKxPrefs()
   const n = prefs.notifications
+  const [busy, setBusy] = useState<'' | 'call' | 'message'>('')
+  const [playing, setPlaying] = useState<'' | 'call' | 'message'>('')
+
+  // Sayfa kapanınca döngü/önizleme sesini durdur.
+  useEffect(() => () => stopCustomPreview(), [])
 
   const toggleSystem = async () => {
     if (notificationsEnabled) return setNotificationsEnabled(false)
@@ -84,6 +160,91 @@ export function NotificationsPage({ onBack }: { onBack: () => void }) {
     } else {
       show(t('notifications.permissionDenied'), 'error')
     }
+  }
+
+  /* ----------------------------- Arama zil sesi ----------------------------- */
+
+  const pickCallTone = (tone: CallToneId) => {
+    patchKxPrefs('notifications', { callTone: tone, callCustom: null })
+    void applyCallSound(null, tone)
+  }
+
+  const pickCallSound = async () => {
+    if (busy) return
+    setBusy('call')
+    try {
+      const ref = await pickCustomAudio('call')
+      if (!ref) return
+      patchKxPrefs('notifications', { callCustom: ref })
+      const ok = await applyCallSound(ref, n.callTone)
+      show(ok ? t('kx.notifications.soundApplied') : t('kx.notifications.soundImportFailed'), ok ? 'success' : 'error')
+    } catch {
+      show(t('kx.notifications.soundPickFailed'), 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const resetCallSound = async () => {
+    patchKxPrefs('notifications', { callCustom: null, callTone: 'classic' })
+    const ok = await resetCallSoundNative()
+    show(ok ? t('kx.notifications.soundReset') : t('kx.notifications.soundImportFailed'), ok ? 'success' : 'error')
+  }
+
+  const removeCallCustom = async () => {
+    patchKxPrefs('notifications', { callCustom: null })
+    void applyCallSound(null, n.callTone)
+    stopCustomPreview()
+    setPlaying('')
+    show(t('kx.notifications.soundRemoved'), 'success')
+  }
+
+  /* --------------------------- Mesaj / bildirim sesi ------------------------ */
+
+  const pickMessageTone = (tone: MessageToneId) => {
+    patchKxPrefs('notifications', { messageTone: tone, messageCustom: null })
+    void applyMessageSound(null, tone)
+  }
+
+  const pickGroupTone = (tone: MessageToneId) => {
+    patchKxPrefs('notifications', { groupTone: tone })
+  }
+
+  const pickMessageSound = async () => {
+    if (busy) return
+    setBusy('message')
+    try {
+      const ref = await pickCustomAudio('message')
+      if (!ref) return
+      patchKxPrefs('notifications', { messageCustom: ref })
+      const ok = await applyMessageSound(ref, n.messageTone)
+      show(ok ? t('kx.notifications.soundApplied') : t('kx.notifications.soundImportFailed'), ok ? 'success' : 'error')
+    } catch {
+      show(t('kx.notifications.soundPickFailed'), 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const removeMessageCustom = async () => {
+    patchKxPrefs('notifications', { messageCustom: null })
+    void applyMessageSound(null, n.messageTone)
+    stopCustomPreview()
+    setPlaying('')
+    show(t('kx.notifications.soundRemoved'), 'success')
+  }
+
+  /* --------------------------------- Önizleme ------------------------------- */
+
+  const toggleCustomPreview = async (kind: 'call' | 'message', ref: CustomSoundRef) => {
+    if (playing === kind) {
+      stopCustomPreview()
+      setPlaying('')
+      return
+    }
+    const ok = await previewCustomSound(ref, false)
+    if (ok) setPlaying(kind)
+    else show(t('kx.notifications.soundPreviewFailed'), 'error')
   }
 
   return (
@@ -134,6 +295,76 @@ export function NotificationsPage({ onBack }: { onBack: () => void }) {
             </Card>
           )}
 
+          {/* Gelen Arama Zil Sesi */}
+          <Card title={t('kx.notifications.callSoundTitle')} className="border-brand/30">
+            <p className="mb-3 text-[11px] leading-4 text-muted">{t('kx.notifications.customHint')}</p>
+            <TonePicker<CallToneId>
+              title={t('kx.notifications.callTone')}
+              icon={<Phone className="h-3.5 w-3.5" />}
+              value={n.callTone}
+              options={CALL_TONES}
+              onPick={pickCallTone}
+              onPreview={previewCallTone}
+              testId="tone-call"
+              labelKey="kx.notifications.callTones"
+            />
+            <CustomSoundArea
+              kind="call"
+              soundRef={n.callCustom}
+              busy={busy === 'call'}
+              playing={playing === 'call'}
+              onPick={() => void pickCallSound()}
+              onRemove={() => void removeCallCustom()}
+              onTogglePreview={() => n.callCustom && void toggleCustomPreview('call', n.callCustom)}
+              pickLabel={t('kx.notifications.pickCallSound')}
+            />
+            <button type="button" className="btn-ghost w-full border border-line text-xs" onClick={() => void resetCallSound()} data-testid="reset-call-sound">
+              <RotateCcw className="mr-1 h-3.5 w-3.5" />
+              {t('kx.notifications.resetDefault')}
+            </button>
+          </Card>
+
+          {/* Mesaj / Bildirim Sesi */}
+          <Card title={t('kx.notifications.messageSoundTitle')} className="border-brand/30">
+            <TonePicker<MessageToneId>
+              title={t('kx.notifications.messageTone')}
+              icon={<MessageSquare className="h-3.5 w-3.5" />}
+              value={n.messageTone}
+              options={MESSAGE_TONES}
+              onPick={pickMessageTone}
+              onPreview={previewMessageTone}
+              testId="tone-message"
+              labelKey="kx.notifications.tones"
+            />
+            <TonePicker<MessageToneId>
+              title={t('kx.notifications.groupTone')}
+              icon={<Users className="h-3.5 w-3.5" />}
+              value={n.groupTone}
+              options={MESSAGE_TONES}
+              onPick={pickGroupTone}
+              onPreview={previewMessageTone}
+              testId="tone-group"
+              labelKey="kx.notifications.tones"
+            />
+            <CustomSoundArea
+              kind="message"
+              soundRef={n.messageCustom}
+              busy={busy === 'message'}
+              playing={playing === 'message'}
+              onPick={() => void pickMessageSound()}
+              onRemove={() => void removeMessageCustom()}
+              onTogglePreview={() => n.messageCustom && void toggleCustomPreview('message', n.messageCustom)}
+              pickLabel={t('kx.notifications.pickMessageSound')}
+            />
+            <button type="button" className="btn-ghost w-full border border-line text-xs" onClick={() => void resetMessageSoundNative().then((ok) => {
+              patchKxPrefs('notifications', { messageCustom: null, messageTone: 'classic' })
+              show(ok ? t('kx.notifications.soundReset') : t('kx.notifications.soundImportFailed'), ok ? 'success' : 'error')
+            })} data-testid="reset-message-sound">
+              <RotateCcw className="mr-1 h-3.5 w-3.5" />
+              {t('kx.notifications.resetDefault')}
+            </button>
+          </Card>
+
           <Card title={t('kx.notifications.categories')}>
             <ToggleRow
               icon={<MessageSquare className="h-4 w-4" />}
@@ -152,39 +383,6 @@ export function NotificationsPage({ onBack }: { onBack: () => void }) {
               label={t('kx.notifications.calls')}
               enabled={n.calls}
               onToggle={() => patchKxPrefs('notifications', { calls: !n.calls })}
-            />
-          </Card>
-
-          <Card title={t('kx.notifications.tonesTitle')}>
-            <TonePicker<MessageToneId>
-              title={t('kx.notifications.messageTone')}
-              icon={<MessageSquare className="h-3.5 w-3.5" />}
-              value={n.messageTone}
-              options={MESSAGE_TONES}
-              onPick={(value) => patchKxPrefs('notifications', { messageTone: value })}
-              onPreview={previewMessageTone}
-              testId="tone-message"
-              labelKey="kx.notifications.tones"
-            />
-            <TonePicker<MessageToneId>
-              title={t('kx.notifications.groupTone')}
-              icon={<Users className="h-3.5 w-3.5" />}
-              value={n.groupTone}
-              options={MESSAGE_TONES}
-              onPick={(value) => patchKxPrefs('notifications', { groupTone: value })}
-              onPreview={previewMessageTone}
-              testId="tone-group"
-              labelKey="kx.notifications.tones"
-            />
-            <TonePicker<CallToneId>
-              title={t('kx.notifications.callTone')}
-              icon={<Phone className="h-3.5 w-3.5" />}
-              value={n.callTone}
-              options={CALL_TONES}
-              onPick={(value) => patchKxPrefs('notifications', { callTone: value })}
-              onPreview={previewCallTone}
-              testId="tone-call"
-              labelKey="kx.notifications.callTones"
             />
           </Card>
 

@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core'
 import { getKxPrefs } from './kx/prefs'
 import { CALL_TONES, CALL_VIBRATION, playNotes, vibrate } from './kx/tones'
+import { previewCustomSound, stopCustomPreview } from './kaytomSounds'
 
 export async function requestNotificationPermission(): Promise<boolean> {
   if (Capacitor.isNativePlatform()) {
@@ -134,11 +135,21 @@ let incomingTimer: number | null = null
 /** Gelen aramada telefonun sürekli çalma sesi. */
 export function startIncomingRingtone() {
   if (incomingTimer !== null) return
+  const prefs = getKxPrefs().notifications
+  if (!prefs.calls) return
+
+  // Kullanıcı cihazından özel bir arama zil sesi seçtiyse onu döngüyle çal
+  // (Android'de native MediaPlayer, web/PC'de <audio loop>).
+  if (prefs.callCustom) {
+    incomingTimer = window.setTimeout(() => undefined, 60_000)
+    void previewCustomSound(prefs.callCustom, true)
+    if (prefs.callVibrate) vibrate(CALL_VIBRATION)
+    return
+  }
+
   const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!Context) return
   ringbackContext ??= new Context()
-  const prefs = getKxPrefs().notifications
-  if (!prefs.calls) return
   const tone = CALL_TONES[prefs.callTone] ?? CALL_TONES.classic
   const cycle = () => {
     const ctx = ringbackContext
@@ -157,4 +168,5 @@ export function stopIncomingRingtone() {
     incomingTimer = null
     vibrate(0)
   }
+  stopCustomPreview()
 }

@@ -89,6 +89,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(KaytomRelayPlugin.class);
         registerPlugin(KaytomPushPlugin.class);
         registerPlugin(KaytomMediaPlugin.class);
+        registerPlugin(KaytomSoundsPlugin.class);
         registerPlugin(KaytomUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
 

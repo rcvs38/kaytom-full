@@ -1,4 +1,5 @@
 import { getKxPrefs, type CallToneId, type MessageToneId } from './prefs'
+import { previewCustomSound } from '../kaytomSounds'
 
 type Note = [frequency: number, start: number, duration: number, type?: OscillatorType]
 
@@ -11,7 +12,7 @@ export const MESSAGE_TONES: Record<MessageToneId, Note[]> = {
   none: [],
 }
 
-/** Bir çalma döngüsü (≈3 sn) için notalar. */
+/** Bir çalma döngüsü (≈3 sn) için notalar. Java `KaytomToneGenerator` ile senkron. */
 export const CALL_TONES: Record<CallToneId, { notes: Note[]; cycleMs: number }> = {
   classic: { notes: [[660, 0, 1.1], [880, 0, 1.1]], cycleMs: 3000 },
   digital: {
@@ -20,6 +21,14 @@ export const CALL_TONES: Record<CallToneId, { notes: Note[]; cycleMs: number }> 
   },
   melody: {
     notes: [[523, 0, 0.3, 'triangle'], [659, 0.3, 0.3, 'triangle'], [784, 0.6, 0.3, 'triangle'], [1046, 0.9, 0.6, 'triangle']],
+    cycleMs: 2800,
+  },
+  modern: {
+    notes: [[659, 0, 0.4, 'sine'], [784, 0.3, 0.4, 'sine'], [659, 0.6, 0.4, 'sine'], [988, 0.9, 0.8, 'sine']],
+    cycleMs: 2600,
+  },
+  business: {
+    notes: [[392, 0, 0.45, 'sine'], [392, 0.4, 0.45, 'sine'], [523, 0.8, 0.45, 'sine'], [392, 1.2, 0.8, 'sine']],
     cycleMs: 2800,
   },
 }
@@ -80,6 +89,13 @@ export const CALL_VIBRATION = [500, 300, 500, 300, 500]
 export function signalIncomingMessage(isGroup: boolean, soundEnabled: boolean): void {
   const prefs = getKxPrefs().notifications
   if (isGroup ? !prefs.groups : !prefs.messages) return
-  if (soundEnabled) playNotes(MESSAGE_TONES[isGroup ? prefs.groupTone : prefs.messageTone])
+  if (soundEnabled) {
+    // Kullanıcı özel bir mesaj/bildirim sesi seçtiyse onu çal.
+    if (prefs.messageCustom) {
+      void previewCustomSound(prefs.messageCustom, false)
+    } else {
+      playNotes(MESSAGE_TONES[isGroup ? prefs.groupTone : prefs.messageTone])
+    }
+  }
   if (prefs.vibrate) vibrate(MESSAGE_VIBRATION)
 }
