@@ -1,7 +1,11 @@
 package com.kaytom.app;
 
+import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
 
 import androidx.core.content.FileProvider;
 
@@ -28,6 +32,10 @@ import java.util.concurrent.Executors;
  * APK, manifest'teki FileProvider (${applicationId}.fileprovider, cache-path)
  * üzerinden content:// URI olarak sistem paket yükleyicisine verilir; kullanıcı
  * tek dokunuşla kurulumu başlatır.
+ *
+ * Android 8+ "bilinmeyen kaynaklardan kurulum" izni (REQUEST_INSTALL_PACKAGES)
+ * yoksa kurulum başlatılamaz; `canInstall` + `openInstallSettings` ile bu izin
+ * sistemi ekranı açılıp tamamlanınca indirme tekrar denenir.
  */
 @CapacitorPlugin(name = "KaytomUpdater")
 public class KaytomUpdaterPlugin extends Plugin {
@@ -35,6 +43,43 @@ public class KaytomUpdaterPlugin extends Plugin {
     private static final String PROGRESS_EVENT = "kaytomUpdateProgress";
     private static final String STATE_EVENT = "kaytomUpdateState";
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+
+    private boolean canRequestPackageInstalls() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
+        try {
+            return getContext().getPackageManager().canRequestPackageInstalls();
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    /** Bilinmeyen kaynaklardan kurulum izni var mı? (REQUEST_INSTALL_PACKAGES) */
+    @PluginMethod
+    public void canInstall(PluginCall call) {
+        try {
+            call.resolve(new JSObject().put("allowed", canRequestPackageInstalls()));
+        } catch (Exception ex) {
+            call.reject("install_check_failed", ex.getMessage());
+        }
+    }
+
+    /** Bilinmeyen kaynaklardan kurulum ayar ekranını açar (Android 8+). */
+    @PluginMethod
+    public void openInstallSettings(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                call.resolve(new JSObject().put("opened", false));
+                return;
+            }
+            Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+            intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve(new JSObject().put("opened", true));
+        } catch (Exception ex) {
+            call.reject("install_settings_failed", ex.getMessage());
+        }
+    }
 
     private void emit(String event, JSObject payload) {
         try {
@@ -70,6 +115,16 @@ public class KaytomUpdaterPlugin extends Plugin {
         final String version = call.getString("version", "");
         if (url.isEmpty()) {
             call.reject("missing_url");
+            return;
+        }
+        // Android 8+: sistem paket yükleyicisini açabilmek için "bilinmeyen
+        // kaynaklardan kurulum" izni şart. Eksikse indirmeyi başlatmadan
+        // JS'e bildir; JS ayar ekranını açıp kullanıcı izni verince tekrar dener.
+        if (!canRequestPackageInstalls()) {
+            JSObject result = new JSObject();
+            result.put("ok", false);
+            result.put("needsPermission", true);
+            call.resolve(result);
             return;
         }
         final String fileName = "kaytom-guncel-v" + version.replaceAll("[^\\w.]", "") + ".apk";

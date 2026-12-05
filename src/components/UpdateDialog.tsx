@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, CheckCircle2, Download, Rocket, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Download, Rocket, ShieldAlert, XCircle } from 'lucide-react'
 import {
+  canInstallApk,
   dismissPendingUpdate,
   installUpdate,
   markUpdateSeen,
   onUpdateProgress,
+  openInstallSettings,
   subscribeUpdateDialogs,
   type AppUpdateInfo,
 } from '../lib/appUpdate'
 import { cn } from '../lib/utils'
 
-type Stage = 'idle' | 'downloading' | 'installing' | 'launched' | 'opened' | 'failed'
+type Stage = 'idle' | 'downloading' | 'installing' | 'launched' | 'opened' | 'failed' | 'needs_permission'
 
 /**
  * "Yeni Güncelleme Mevcut" penceresi.
@@ -59,6 +61,13 @@ export function UpdateDialog() {
     } finally {
       off()
     }
+  }
+
+  // "Bilinmeyen kaynaklardan kurulum" izni verilip dönüldüğünde otomatik yeniden dene.
+  const retryFromPermission = async () => {
+    if (!update) return
+    const allowed = await canInstallApk()
+    if (allowed) void startNow()
   }
 
   const dismiss = () => {
@@ -140,25 +149,57 @@ export function UpdateDialog() {
               {t('kx.update.failed')}
             </div>
           )}
+
+          {stage === 'needs_permission' && (
+            <div className="mb-3 flex items-start gap-2 rounded-xl bg-amber-500/10 p-3 text-xs font-medium text-amber-600">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{t('kx.update.installPermission')}</span>
+            </div>
+          )}
         </div>
 
         <div className="border-t border-line px-5 py-4">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void startNow()}
-            className={cn('btn-primary w-full', busy && 'opacity-60')}
-          >
-            <Download className="h-4 w-4" />
-            {busy ? t('kx.update.downloading') : t('kx.update.now')}
-          </button>
-          {!update.mandatory && stage !== 'launched' && stage !== 'opened' && (
-            <button type="button" className="mt-2 w-full rounded-xl border border-line py-2.5 text-sm font-medium text-muted hover:bg-hoverbg" onClick={dismiss}>
-              {t('kx.update.later')}
-            </button>
-          )}
-          {update.mandatory && stage === 'failed' && (
-            <p className="mt-2 text-center text-[11px] text-rose-500">{t('kx.update.mandatory')}</p>
+          {stage === 'needs_permission' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  void openInstallSettings()
+                  window.setTimeout(() => void retryFromPermission(), 600)
+                }}
+                className="btn-primary w-full"
+              >
+                <ShieldAlert className="h-4 w-4" />
+                {t('kx.update.grantPermission')}
+              </button>
+              <button
+                type="button"
+                onClick={retryFromPermission}
+                className="mt-2 w-full rounded-xl border border-line py-2.5 text-sm font-medium text-muted hover:bg-hoverbg"
+              >
+                {t('kx.update.tryAgain')}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void startNow()}
+                className={cn('btn-primary w-full', busy && 'opacity-60')}
+              >
+                <Download className="h-4 w-4" />
+                {busy ? t('kx.update.downloading') : t('kx.update.now')}
+              </button>
+              {!update.mandatory && stage !== 'launched' && stage !== 'opened' && (
+                <button type="button" className="mt-2 w-full rounded-xl border border-line py-2.5 text-sm font-medium text-muted hover:bg-hoverbg" onClick={dismiss}>
+                  {t('kx.update.later')}
+                </button>
+              )}
+              {update.mandatory && stage === 'failed' && (
+                <p className="mt-2 text-center text-[11px] text-rose-500">{t('kx.update.mandatory')}</p>
+              )}
+            </>
           )}
         </div>
       </div>

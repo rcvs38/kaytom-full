@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, Mic, MicOff, PhoneIncoming, PhoneOff, ScreenShare, ScreenShareOff, Search, UserPlus, Video, VideoOff, Volume2, VolumeX, X } from 'lucide-react'
+import { Bluetooth, Camera, Check, Mic, MicOff, Pause, PhoneIncoming, PhoneOff, Play, ScreenShare, ScreenShareOff, Search, UserPlus, Video, VideoOff, Volume2, VolumeX, X } from 'lucide-react'
 import { useApp } from '../lib/AppContext'
 import { useCall } from '../lib/CallContext'
 import { setSpeakerphone } from '../lib/permissions'
@@ -35,6 +35,12 @@ export function CallOverlay() {
     toggleMute,
     toggleVideo,
     toggleSpeaker,
+    held,
+    toggleHold,
+    flipCamera,
+    audioDevices,
+    audioDeviceId,
+    selectAudioDevice,
     clearError,
     screenSharing,
     screenStream,
@@ -45,6 +51,7 @@ export function CallOverlay() {
   const remoteVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({})
   const remoteAudioRefs = useRef<Record<string, HTMLAudioElement | null>>({})
   const [addOpen, setAddOpen] = useState(false)
+  const [btOpen, setBtOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [addToChat, setAddToChat] = useState(true)
@@ -187,13 +194,15 @@ export function CallOverlay() {
               {isSelf ? `${participant.name} (${t('chat.you')})` : participant.name}
             </span>
             <span className="text-[11px] text-white/60">
-              {participant.muted
-                ? t('call.muted')
-                : participant.connection === 'connected'
-                  ? t('call.connected')
-                  : participant.connection === 'declined'
-                    ? t('call.declined')
-                    : t('call.connecting')}
+              {participant.onHold
+                ? t('call.held')
+                : participant.muted
+                  ? t('call.muted')
+                  : participant.connection === 'connected'
+                    ? t('call.connected')
+                    : participant.connection === 'declined'
+                      ? t('call.declined')
+                      : t('call.connecting')}
             </span>
           </div>
         )}
@@ -275,6 +284,12 @@ export function CallOverlay() {
               }}
             />
           ))}
+          {held && (
+            <div className="mx-3 mt-3 flex items-center justify-center gap-2 rounded-xl bg-brand/20 px-3 py-2 text-xs font-semibold text-white">
+              <Pause className="h-4 w-4" />
+              {t('call.heldBanner')}
+            </div>
+          )}
           <footer className="safe-bottom flex flex-wrap items-center justify-center gap-2.5 border-t border-white/10 bg-black/20 px-3 py-4 sm:gap-3 sm:px-4 sm:py-5">
             <button
               type="button"
@@ -295,11 +310,39 @@ export function CallOverlay() {
             </button>
             <button
               type="button"
+              disabled={call.kind !== 'video' || !videoEnabled}
+              onClick={flipCamera}
+              className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20 disabled:opacity-30"
+              aria-label={t('call.flipCamera')}
+              title={t('call.flipCamera')}
+            >
+              <Camera className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
               onClick={toggleSpeaker}
               className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', speakerEnabled ? 'bg-white/10 hover:bg-white/20' : 'bg-white text-slate-900')}
               aria-label={t('call.speaker')}
             >
               {speakerEnabled ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setBtOpen(true)}
+              className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', btOpen || audioDeviceId >= 0 ? 'bg-brand text-white' : 'bg-white/10 hover:bg-white/20')}
+              aria-label={t('call.bluetooth')}
+              title={t('call.bluetooth')}
+            >
+              <Bluetooth className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleHold}
+              className={cn('flex h-12 w-12 items-center justify-center rounded-full transition', held ? 'bg-white text-slate-900' : 'bg-white/10 hover:bg-white/20')}
+              aria-label={t('call.hold')}
+              title={t('call.hold')}
+            >
+              {held ? <Play className="h-5 w-5" /> : <Pause className="h-5 w-5" />}
             </button>
             {call.status === 'active' && (
               <button
@@ -427,6 +470,77 @@ export function CallOverlay() {
                     <UserPlus className="h-4 w-4" />
                     {adding ? t('common.loading') : t('call.addParticipant')}
                   </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {btOpen && (
+            <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4" onMouseDown={() => setBtOpen(false)}>
+              <div
+                className="max-h-[88vh] w-full overflow-hidden rounded-t-3xl border border-line bg-surface text-ink shadow-2xl sm:max-w-md sm:rounded-3xl"
+                onMouseDown={(event) => event.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-line px-5 py-4">
+                  <h3 className="flex items-center gap-2 text-base font-bold">
+                    <Bluetooth className="h-5 w-5 text-brand" />
+                    {t('call.bluetoothTitle')}
+                  </h3>
+                  <button type="button" className="icon-btn" onClick={() => setBtOpen(false)} aria-label={t('common.close')}>
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+                <div className="max-h-[60vh] overflow-y-auto px-5 py-4">
+                  <p className="mb-3 text-xs leading-5 text-muted">{t('call.bluetoothHint')}</p>
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectAudioDevice(-1)
+                        setBtOpen(false)
+                      }}
+                      className={cn('flex w-full items-center gap-3 rounded-xl p-3 text-left transition hover:bg-hoverbg', audioDeviceId === -1 && 'bg-brand/10 ring-1 ring-brand/40')}
+                    >
+                      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand/10 text-brand">
+                        <Volume2 className="h-4 w-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-semibold">{t('call.audioAuto')}</span>
+                        <span className="block text-[11px] text-muted">{t('call.audioAutoHint')}</span>
+                      </span>
+                      {audioDeviceId === -1 && <Check className="h-4 w-4 text-brand" />}
+                    </button>
+                    {audioDevices.length === 0 ? (
+                      <p className="py-6 text-center text-sm text-muted">{t('call.noBluetoothDevices')}</p>
+                    ) : (
+                      audioDevices.map((device) => (
+                        <button
+                          key={device.id}
+                          type="button"
+                          onClick={() => {
+                            selectAudioDevice(device.id)
+                            setBtOpen(false)
+                          }}
+                          className={cn('flex w-full items-center gap-3 rounded-xl p-3 text-left transition hover:bg-hoverbg', audioDeviceId === device.id && 'bg-brand/10 ring-1 ring-brand/40')}
+                        >
+                          <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand/10 text-brand">
+                            {device.isBluetooth ? <Bluetooth className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-semibold">{device.name}</span>
+                            <span className="block text-[11px] capitalize text-muted">
+                              {device.isBluetooth
+                                ? device.kind === 'bluetooth_a2dp'
+                                  ? t('call.btA2dp')
+                                  : t('call.btSco')
+                                : t('call.wiredDevice')}
+                            </span>
+                          </span>
+                          {audioDeviceId === device.id && <Check className="h-4 w-4 text-brand" />}
+                        </button>
+                      ))
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

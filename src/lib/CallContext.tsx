@@ -16,13 +16,19 @@ import {
   stopRingbackTone,
 } from './notifications'
 import {
+  acquireCallLocks,
   ensureCallPermissions,
+  getBluetoothDevices,
   hideIncomingCallNotification,
+  onAudioDeviceChanged,
+  releaseCallLocks,
+  setAudioDevice,
   setCallAudio,
   setSpeakerphone,
   showIncomingCallNotification,
   startCallService,
   stopCallService,
+  type AudioOutputDevice,
 } from './permissions'
 import { backendKind, supabase } from './supabase'
 import { isRelayActive, relaySignal } from './signaling'
@@ -70,6 +76,8 @@ interface SignalPayload {
   callerName?: string
   /** Ekran paylaşımı durumu (`state` sinyali). */
   screen?: boolean
+  /** Duraklatma durumu (`state` sinyali). */
+  hold?: boolean
 }
 
 interface SignalRow {
@@ -141,6 +149,16 @@ interface CallContextValue {
   toggleMute: () => void
   toggleVideo: () => void
   toggleSpeaker: () => void
+  /** Görüşmeyi duraklatır/devam ettirir (ses+video karşı tarafa geçici durdurulur). */
+  held: boolean
+  toggleHold: () => void
+  /** Ön/arka kamera çevirme. */
+  flipCamera: () => void
+  /** Bağlı Bluetooth/kablolu ses çıkış cihazları (seçici için). */
+  audioDevices: AudioOutputDevice[]
+  /** Etkin ses çıkış cihazı id (-1 = otomatik). */
+  audioDeviceId: number
+  selectAudioDevice: (id: number) => void
   clearError: () => void
   /** Kalıcı arama geçmişi (gelen/giden/cevapsız). */
   callHistory: CallLogEntry[]
@@ -166,12 +184,96 @@ function pairKey(a: string, b: string): string {
   return [a, b].sort().join('|')
 }
 
+/* -------------------------------------------------------------------------- */
+/* WebRTC ABR & codec politikası                                               */
+/* - Donanım hızlandırmalı H264 öncelikli, VP8/VP9 yedek kodlayıcı listesi.   */
+/* - Video göndericileri için degradationPreference + maxBitrate ölçekleme.    */
+/* - NACK/PLI/REMB/transport-cc tarayıcıda varsayılan açıktır; yalnızca ağ     */
+/*   istatistiğine göre bit hızı uyarlanır (donma yerine çözünürlük düşer).    */
+/* -------------------------------------------------------------------------- */
+
+/** Kodlayıcı kapasitesi (lib.dom'daki RTCRtpCodecCapability her TS sürümünde yok). */
+interface RtpCodecCapability {
+  mimeType: string
+  clockRate?: number
+  channels?: number
+  sdpFmtpLine?: string
+}
+
+function preferredVideoCodecs(): RtpCodecCapability[] {
+  try {
+    const capabilities = RTCRtpSender.getCapabilities?.('video')
+    if (!capabilities) return []
+    const byName = (name: string) => capabilities.codecs.filter((codec) => codec.mimeType.toLowerCase().includes(name))
+    return [...byName('h264'), ...byName('vp8'), ...byName('vp9'), ...capabilities.codecs]
+  } catch {
+    return []
+  }
+}
+
+/** Video göndericisine ABR + degradation tercihini uygular. */
+function applySenderBitratePolicy(peer: RTCPeerConnection, initialMaxBps = 1_500_000): void {
+  peer.getTransceivers().forEach((transceiver) => {
+    if (transceiver.direction === 'inactive' || transceiver.direction === 'recvonly') return
+    const sender = transceiver.sender
+    if (!sender?.track || sender.track.kind !== 'video') return
+    try {
+      const parameters = sender.getParameters()
+      if (parameters.degradationPreference === undefined) {
+        try {
+          ;(parameters as { degradationPreference?: string }).degradationPreference = 'maintain-framerate'
+        } catch {
+          /* eski sürümlerde salt-okunur */
+        }
+      }
+      if (!parameters.encodings || parameters.encodings.length === 0) parameters.encodings = [{}]
+      parameters.encodings.forEach((encoding) => {
+        encoding.maxBitrate = initialMaxBps
+      })
+      sender.setParameters(parameters).catch(() => undefined)
+    } catch {
+      /* setParameters desteklenmiyor */
+    }
+    try {
+      const codecs = preferredVideoCodecs()
+      if (codecs.length > 0) transceiver.setCodecPreferences(codecs as unknown as RTCRtpCodec[])
+    } catch {
+      /* setCodecPreferences desteklenmiyor */
+    }
+  })
+}
+
+/** Seçili candidate-pair üzerinden çıkış bant genişliğine göre maxBitrate uyarla. */
+function adaptBitrateToNetwork(peer: RTCPeerConnection, availableBps: number): void {
+  if (availableBps <= 0) return
+  const cap = Math.max(150_000, Math.min(2_500_000, Math.round(availableBps * 0.8)))
+  peer.getSenders().forEach((sender) => {
+    if (sender.track?.kind !== 'video') return
+    try {
+      const parameters = sender.getParameters()
+      if (!parameters.encodings?.length) return
+      const current = parameters.encodings[0].maxBitrate ?? 0
+      if (current === 0 || Math.abs(current - cap) > 150_000) {
+        parameters.encodings.forEach((encoding) => {
+          encoding.maxBitrate = cap
+        })
+        sender.setParameters(parameters).catch(() => undefined)
+      }
+    } catch {
+      /* ölçekleme desteklenmiyor */
+    }
+  })
+}
+
 export function CallProvider({ children }: { children: ReactNode }) {
   const { me, users, contacts, mode, settings, conversations, soundEnabled, isBlocked } = useApp()
   const [call, setCallState] = useState<ActiveCall | null>(null)
   const [muted, setMuted] = useState(false)
   const [videoEnabled, setVideoEnabled] = useState(true)
   const [speakerEnabled, setSpeakerEnabled] = useState(true)
+  const [held, setHeld] = useState(false)
+  const [audioDevices, setAudioDevices] = useState<AudioOutputDevice[]>([])
+  const [audioDeviceId, setAudioDeviceId] = useState(-1)
   const [localStream, setLocalStream] = useState<MediaStream | null>(null)
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({})
   const [elapsed, setElapsed] = useState(0)
@@ -190,6 +292,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const contactsRef = useRef(contacts)
   const settingsRef = useRef(settings)
   const soundRef = useRef(soundEnabled)
+  const heldRef = useRef(false)
+  const cameraFacingRef = useRef<'user' | 'environment'>('user')
   const localStreamRef = useRef<MediaStream | null>(null)
   const remoteStreamsRef = useRef<Record<string, MediaStream>>({})
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map())
@@ -637,14 +741,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
         if (!callRef.current || peer.connectionState !== 'connected') return
         void peer.getStats().then((stats) => {
           let selected: RTCIceCandidatePairStats | undefined
+          let availableBps = 0
           stats.forEach((report) => {
-            if (
-              report.type === 'candidate-pair' &&
-              (report as RTCIceCandidatePairStats & { selected?: boolean }).selected
-            ) {
-              selected = report as RTCIceCandidatePairStats
+            if (report.type === 'candidate-pair') {
+              const pair = report as RTCIceCandidatePairStats
+              if ((pair as RTCIceCandidatePairStats & { selected?: boolean }).selected) selected = pair
+              if ((pair.availableOutgoingBitrate ?? 0) > 0) availableBps = pair.availableOutgoingBitrate ?? 0
             }
           })
+          // ABR: ağ hızı düşerse bit hızını düşür (donma yerine kalite); artarsa yükselt.
+          if (availableBps > 0) adaptBitrateToNetwork(peer, availableBps)
           if (!selected) return
           const local = selected.localCandidateId
             ? (stats.get(selected.localCandidateId) as { candidateType?: string | null } | undefined)
@@ -663,6 +769,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }, 5_000)
       statsTimersRef.current.set(participantId, statsTimer)
       peersRef.current.set(participantId, peer)
+      // ABR: video kodlayıcı tercihi + bit hızı politikası yeni peer'a uygulanır.
+      applySenderBitratePolicy(peer)
       return peer
     },
     [flushOutboundIce, sendSignal, setCall],
@@ -861,9 +969,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       stopIncomingRingtone()
       void hideIncomingCallNotification()
       void setCallAudio(false)
+      void releaseCallLocks()
       setSpeakerphone(false).catch(() => undefined)
       setMuted(false)
       setVideoEnabled(true)
+      setHeld(false)
+      heldRef.current = false
       setElapsed(0)
       if (!current) {
         setCall(null)
@@ -1387,7 +1498,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setMuted((previous) => {
       const next = !previous
       localStreamRef.current?.getAudioTracks().forEach((track) => {
-        track.enabled = !next
+        track.enabled = !next && !heldRef.current
       })
       const current = callRef.current
       if (current) {
@@ -1406,7 +1517,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setVideoEnabled((previous) => {
       const next = !previous
       localStreamRef.current?.getVideoTracks().forEach((track) => {
-        track.enabled = next
+        track.enabled = next && !heldRef.current
       })
       const current = callRef.current
       if (current) {
@@ -1426,6 +1537,56 @@ export function CallProvider({ children }: { children: ReactNode }) {
       void setSpeakerphone(!previous)
       return !previous
     })
+  }, [])
+
+  /** Görüşmeyi duraklat/devam ettir: karşı tarafa ses+video geçici durdurulur. */
+  const toggleHold = useCallback(() => {
+    setHeld((previous) => {
+      const next = !previous
+      heldRef.current = next
+      localStreamRef.current?.getTracks().forEach((track) => {
+        track.enabled = !next && !(muted && track.kind === 'audio')
+      })
+      const current = callRef.current
+      const self = meRef.current
+      if (current && self) {
+        setCall({
+          ...current,
+          participants: current.participants.map((item) =>
+            item.id === self.id ? { ...item, onHold: next } : item,
+          ),
+        })
+        current.participants
+          .filter((item) => item.id !== self.id)
+          .forEach((participant) => sendSignal('state', participant.id, { callId: current.id, hold: next }))
+      }
+      return next
+    })
+  }, [muted, sendSignal, setCall])
+
+  /** Ön/arka kamera çevirme (görüntülü aramada). */
+  const flipCamera = useCallback(() => {
+    const track = localStreamRef.current?.getVideoTracks()[0]
+    if (!track) return
+    const next = cameraFacingRef.current === 'user' ? 'environment' : 'user'
+    cameraFacingRef.current = next
+    try {
+      track.applyConstraints({ facingMode: next }).catch(() => undefined)
+    } catch {
+      /* bazı WebView'lar/facingMode desteklemez */
+    }
+  }, [])
+
+  /** Bağlı Bluetooth/kablolu ses çıkış cihazlarını tazele. */
+  const refreshAudioDevices = useCallback(async () => {
+    const devices = await getBluetoothDevices()
+    setAudioDevices(devices)
+  }, [])
+
+  /** Ses çıkışını seçilen cihaza yönlendir (-1 = otomatik). */
+  const selectAudioDevice = useCallback((id: number) => {
+    setAudioDeviceId(id)
+    void setAudioDevice(id)
   }, [])
 
   const handleSignal = useCallback(
@@ -1686,7 +1847,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
         setCall({
           ...current,
           participants: current.participants.map((item) =>
-            item.id === row.sender_id ? { ...item, screenSharing: Boolean(payload.screen) } : item,
+            item.id === row.sender_id
+              ? {
+                  ...item,
+                  screenSharing: Boolean(payload.screen),
+                  ...(payload.hold !== undefined ? { onHold: Boolean(payload.hold) } : {}),
+                }
+              : item,
           ),
         })
         return
@@ -1834,6 +2001,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => () => closeMedia(), [closeMedia])
 
+  // Aktif aramada: Wi-Fi/CPU kilitleri alınır, Bluetooth cihaz listesi tazelenir
+  // ve ses çıkış cihazı değişiklikleri (kulaklık bağlandı/koptu) izlenir.
+  // Otomatik yönlendirme native tarafta (routeToBestDevice) anında yapılır;
+  // burada yalnızca arayüz durumu güncellenir.
+  useEffect(() => {
+    if (call?.status !== 'active') {
+      if (call == null) setAudioDeviceId(-1)
+      return
+    }
+    void acquireCallLocks()
+    void refreshAudioDevices()
+    const off = onAudioDeviceChanged((change) => {
+      setAudioDeviceId(change.id ?? -1)
+      void refreshAudioDevices()
+    })
+    return () => {
+      off()
+    }
+  }, [call?.status, refreshAudioDevices])
+
   const value = useMemo<CallContextValue>(
     () => ({
       call,
@@ -1860,6 +2047,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       toggleMute,
       toggleVideo,
       toggleSpeaker,
+      held,
+      toggleHold,
+      flipCamera,
+      audioDevices,
+      audioDeviceId,
+      selectAudioDevice,
       clearError: () => setError(null),
       callHistory,
       removeCallHistoryEntry,
@@ -1893,6 +2086,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       toggleMute,
       toggleVideo,
       toggleSpeaker,
+      held,
+      toggleHold,
+      flipCamera,
+      audioDevices,
+      audioDeviceId,
+      selectAudioDevice,
     ],
   )
 

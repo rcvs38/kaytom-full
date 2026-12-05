@@ -6,9 +6,13 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 
 import androidx.core.content.ContextCompat;
@@ -25,7 +29,9 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Android calisma izinlerini uygulama acilisinda tek seferde ister, WebView
@@ -42,17 +48,235 @@ import java.util.List;
                         Manifest.permission.ACCESS_FINE_LOCATION,
                         Manifest.permission.ACCESS_COARSE_LOCATION
                 }),
-                @Permission(alias = "contacts", strings = {Manifest.permission.READ_CONTACTS})
+                @Permission(alias = "contacts", strings = {Manifest.permission.READ_CONTACTS}),
+                @Permission(alias = "bluetooth", strings = {
+                        Manifest.permission.BLUETOOTH_CONNECT,
+                        Manifest.permission.BLUETOOTH_SCAN
+                })
         }
 )
 public class KaytomPermissionsPlugin extends Plugin {
+    private static final String AUDIO_DEVICE_EVENT = "audioDeviceChanged";
     private boolean speakerOn = false;
     private boolean audioFocusHeld = false;
+    private boolean monitoringDevices = false;
+    private int lastReportedDeviceId = -1;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AudioDeviceCallback deviceCallback = new AudioDeviceCallback() {
+        @Override
+        public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+            routeToBestDevice();
+            reportActiveDevice();
+        }
 
+        @Override
+        public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+            routeToBestDevice();
+            reportActiveDevice();
+        }
+    };
+
+    /** Arama boyunca odak gasp edilmez; yalnizca diger uygulamalara
+     *  karsi sesin kisilmamasini saglar. */
     private final AudioManager.OnAudioFocusChangeListener focusListener = focusChange -> {
         // Arama boyunca odak gasp edilmez; yalnizca diger uygulamalara
         // karsi sesin kisilmamasini saglar.
     };
+
+    private AudioManager audioManager() {
+        return (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+    }
+
+    /** Bağlı Bluetooth/kablolu çıkış cihazlarını (kulaklık, araç kiti, hoparlör) listeler. */
+    private List<AudioDeviceInfo> outputDevices() {
+        AudioManager manager = audioManager();
+        if (manager == null) return new ArrayList<>();
+        AudioDeviceInfo[] all = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+        List<AudioDeviceInfo> result = new ArrayList<>();
+        for (AudioDeviceInfo device : all) {
+            int type = device.getType();
+            if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                    || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    || type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                    || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    || type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    || type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                result.add(device);
+            }
+        }
+        return result;
+    }
+
+    /** TYPE bilgisine göre cihaz kategorisi (JS tarafında simge için). */
+    private String deviceKind(AudioDeviceInfo device) {
+        switch (device.getType()) {
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+                return "bluetooth_a2dp";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+                return "bluetooth_sco";
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+                return "wired";
+            case AudioDeviceInfo.TYPE_BUILTIN_EARPIECE:
+                return "earpiece";
+            case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER:
+                return "speaker";
+            default:
+                return "other";
+        }
+    }
+
+    private String deviceName(AudioDeviceInfo device) {
+        CharSequence product = device.getProductName();
+        String name = product == null ? "" : product.toString().trim();
+        if (!name.isEmpty()) return name;
+        String kind = deviceKind(device);
+        switch (device.getType()) {
+            case AudioDeviceInfo.TYPE_BUILTIN_EARPIECE:
+                return "Ahize";
+            case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER:
+                return "Hoparlör";
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+                return "Kablolu kulaklık";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+                return "Bluetooth cihazı";
+            default:
+                return kind;
+        }
+    }
+
+    private JSObject deviceJson(AudioDeviceInfo device) {
+        JSObject json = new JSObject();
+        json.put("id", device.getId());
+        json.put("name", deviceName(device));
+        json.put("kind", deviceKind(device));
+        json.put("address", safeAddress(device));
+        json.put("isBluetooth", device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                || device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO);
+        return json;
+    }
+
+    private String safeAddress(AudioDeviceInfo device) {
+        try {
+            return String.valueOf(device.getAddress());
+        } catch (Exception ex) {
+            return "";
+        }
+    }
+
+    /** Arama sırasında yeni bir BT cihazı bağlandıysa anında ona yönlendir; koptuysa ahize/hoparlöre dön. */
+    private void routeToBestDevice() {
+        if (!audioFocusHeld) return; // yalnızca aktif arama sırasında otomatik yönlendir
+        AudioManager manager = audioManager();
+        if (manager == null) return;
+        boolean bluetoothConnected = false;
+        AudioDeviceInfo wired = null;
+        AudioDeviceInfo preferred = null;
+        for (AudioDeviceInfo device : outputDevices()) {
+            int type = device.getType();
+            if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                bluetoothConnected = true;
+                if (preferred == null) preferred = device;
+            } else if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) {
+                wired = device;
+            }
+        }
+        // Öncelik: Bluetooth > kablolu kulaklık > kullanıcı seçimi (hoparlör/ahize)
+        AudioDeviceInfo target = preferred != null ? preferred : wired;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (target != null) {
+                    manager.setCommunicationDevice(target);
+                } else if (!speakerOn) {
+                    manager.clearCommunicationDevice();
+                } else {
+                    for (AudioDeviceInfo device : outputDevices()) {
+                        if (device.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                            manager.setCommunicationDevice(device);
+                            break;
+                        }
+                    }
+                }
+            } else {
+                if (target != null && target.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
+                    // Eski API'lerde SCO açıkken A2DP müzik çıkışı hoparlöre düşebilir;
+                    // arama sesi için SCO yeterlidir.
+                    manager.setBluetoothScoOn(bluetoothConnected);
+                } else {
+                    manager.setBluetoothScoOn(false);
+                }
+                if (target == null) manager.setSpeakerphoneOn(speakerOn);
+            }
+        } catch (SecurityException | IllegalArgumentException ignored) {
+            // İzin verilmediyse veya cihaz atanamadıysa varsayılan kalır.
+        }
+    }
+
+    /** Aktif ses çıkışını JS tarafına bildirir (seçici ve otomatik yönlendirme için). */
+    private void reportActiveDevice() {
+        AudioManager manager = audioManager();
+        int activeId = -1;
+        String activeKind = "speaker";
+        if (manager != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AudioDeviceInfo comm = manager.getCommunicationDevice();
+                if (comm != null) {
+                    activeId = comm.getId();
+                    activeKind = deviceKind(comm);
+                }
+            } else if (manager.isBluetoothScoOn()) {
+                activeKind = "bluetooth_sco";
+            } else if (manager.isSpeakerphoneOn()) {
+                activeKind = "speaker";
+            } else {
+                activeKind = "earpiece";
+            }
+        }
+        if (activeId == lastReportedDeviceId) return;
+        lastReportedDeviceId = activeId;
+        try {
+            JSObject payload = new JSObject();
+            payload.put("id", activeId);
+            payload.put("kind", activeKind);
+            notifyListeners(AUDIO_DEVICE_EVENT, payload, false);
+        } catch (Exception ignored) {
+            // olay tahtası kapalıysa sessiz geç
+        }
+    }
+
+    private void startAudioDeviceMonitoring() {
+        if (monitoringDevices) return;
+        AudioManager manager = audioManager();
+        if (manager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        try {
+            manager.registerAudioDeviceCallback(deviceCallback, mainHandler);
+            monitoringDevices = true;
+        } catch (Exception ignored) {
+            // callback desteklenmiyorsa otomatik yönlendirme kapalı kalır
+        }
+    }
+
+    private void stopAudioDeviceMonitoring() {
+        if (!monitoringDevices) return;
+        AudioManager manager = audioManager();
+        if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                manager.unregisterAudioDeviceCallback(deviceCallback);
+            } catch (Exception ignored) {
+                // zaten kaldırılmış
+            }
+        }
+        monitoringDevices = false;
+        lastReportedDeviceId = -1;
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        stopAudioDeviceMonitoring();
+        super.handleOnDestroy();
+    }
 
     @PluginMethod
     public void request(PluginCall call) {
@@ -84,15 +308,43 @@ public class KaytomPermissionsPlugin extends Plugin {
     public void speaker(PluginCall call) {
         try {
             speakerOn = call.getBoolean("enabled", true);
-            AudioManager manager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+            AudioManager manager = audioManager();
             if (manager != null) {
                 // Modu MODE_NORMAL'a dondurmek WebRTC sesini kulakliga yonlendirmez.
                 // Arama boyunca MODE_IN_COMMUNICATION korunur; sadece hoparlor ac/kapat.
                 manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                manager.setSpeakerphoneOn(speakerOn);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    // Ahize ile dış hoparlör arasında anında geçiş (Bluetooth önceliğini korur).
+                    if (speakerOn) {
+                        boolean routed = false;
+                        for (AudioDeviceInfo device : outputDevices()) {
+                            if (device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                                    || device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                                    || device.getType() == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                                    || device.getType() == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) {
+                                manager.setCommunicationDevice(device);
+                                routed = true;
+                                break;
+                            }
+                        }
+                        if (!routed) {
+                            for (AudioDeviceInfo device : outputDevices()) {
+                                if (device.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                                    manager.setCommunicationDevice(device);
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        manager.clearCommunicationDevice();
+                    }
+                } else {
+                    manager.setSpeakerphoneOn(speakerOn);
+                }
                 int max = manager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
                 manager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, Math.max(1, max), 0);
             }
+            reportActiveDevice();
             call.resolve();
         } catch (Exception ex) {
             call.reject("speaker_failed", ex.getMessage());
@@ -103,7 +355,7 @@ public class KaytomPermissionsPlugin extends Plugin {
     public void callAudio(PluginCall call) {
         try {
             boolean enabled = call.getBoolean("enabled", true);
-            AudioManager manager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+            AudioManager manager = audioManager();
             if (manager != null) {
                 if (enabled) {
                     manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
@@ -114,11 +366,18 @@ public class KaytomPermissionsPlugin extends Plugin {
                         audioFocusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
                     }
                     startBluetoothSco(manager);
+                    startAudioDeviceMonitoring();
+                    routeToBestDevice();
+                    reportActiveDevice();
                 } else {
+                    stopAudioDeviceMonitoring();
                     stopBluetoothSco(manager);
                     if (audioFocusHeld) {
                         manager.abandonAudioFocus(focusListener);
                         audioFocusHeld = false;
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        try { manager.clearCommunicationDevice(); } catch (Exception ignored) { /* yok sayılır */ }
                     }
                     manager.setSpeakerphoneOn(false);
                     manager.setMode(AudioManager.MODE_NORMAL);
@@ -130,8 +389,78 @@ public class KaytomPermissionsPlugin extends Plugin {
         }
     }
 
+    /** Bağlı Bluetooth/kablolu ses çıkış cihazlarını listeler. */
+    @PluginMethod
+    public void getBluetoothDevices(PluginCall call) {
+        try {
+            JSArray devices = new JSArray();
+            for (AudioDeviceInfo device : outputDevices()) {
+                devices.put(deviceJson(device));
+            }
+            call.resolve(new JSObject().put("devices", devices));
+        } catch (Exception ex) {
+            call.reject("bluetooth_devices_failed", ex.getMessage());
+        }
+    }
+
+    /** Ses çıkışını seçilen cihaza yönlendirir (id -1 ise sistem/otomatik). */
+    @PluginMethod
+    public void setAudioDevice(PluginCall call) {
+        try {
+            int id = call.getInt("id", -1);
+            AudioManager manager = audioManager();
+            if (manager != null) {
+                manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    boolean done = false;
+                    if (id >= 0) {
+                        for (AudioDeviceInfo device : outputDevices()) {
+                            if (device.getId() == id) {
+                                manager.setCommunicationDevice(device);
+                                done = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!done) manager.clearCommunicationDevice();
+                    speakerOn = false;
+                } else {
+                    boolean isBluetooth = false;
+                    for (AudioDeviceInfo device : outputDevices()) {
+                        if (device.getId() == id
+                                && (device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                                || device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO)) {
+                            isBluetooth = true;
+                            break;
+                        }
+                    }
+                    if (isBluetooth) {
+                        manager.setBluetoothScoOn(true);
+                        speakerOn = false;
+                    } else {
+                        manager.setBluetoothScoOn(false);
+                        // id eşleşmiyorsa (ör. ahize/hoparlör) SCO'yu kapatıp varsayılana dön.
+                    }
+                }
+            }
+            reportActiveDevice();
+            call.resolve();
+        } catch (Exception ex) {
+            call.reject("audio_device_failed", ex.getMessage());
+        }
+    }
+
     private void startBluetoothSco(AudioManager manager) {
         try {
+            boolean hasBluetooth = false;
+            for (AudioDeviceInfo device : outputDevices()) {
+                if (device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                        || device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                    hasBluetooth = true;
+                    break;
+                }
+            }
+            if (!hasBluetooth) return;
             manager.startBluetoothSco();
             manager.setBluetoothScoOn(true);
         } catch (SecurityException ignored) {
@@ -331,7 +660,8 @@ public class KaytomPermissionsPlugin extends Plugin {
         return "microphone".equals(alias)
                 || "camera".equals(alias)
                 || "location".equals(alias)
-                || "contacts".equals(alias);
+                || "contacts".equals(alias)
+                || "bluetooth".equals(alias);
     }
 
     private boolean allGranted(List<String> aliases) {
@@ -352,6 +682,12 @@ public class KaytomPermissionsPlugin extends Plugin {
                         || isGrantedPermission(Manifest.permission.ACCESS_COARSE_LOCATION);
             case "contacts":
                 return isGrantedPermission(Manifest.permission.READ_CONTACTS);
+            case "bluetooth":
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    return isGrantedPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                            && isGrantedPermission(Manifest.permission.BLUETOOTH_SCAN);
+                }
+                return true;
             default:
                 return true;
         }

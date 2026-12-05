@@ -66,6 +66,8 @@ export interface CallParticipant {
   muted: boolean
   videoEnabled: boolean
   screenSharing?: boolean
+  /** Karşı taraf görüşmeyi duraklattığında gösterilir. */
+  onHold?: boolean
   connection: 'calling' | 'connecting' | 'connected' | 'declined'
 }
 

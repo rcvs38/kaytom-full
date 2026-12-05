@@ -495,7 +495,20 @@
     "participantAdded": "{{name}} aramaya eklendi.",
     "inviteFailed": "Katılımcı eklenemedi.",
     "onlyGroup": "Katılımcı eklemek için grup araması gerekir.",
-    "addToChat": "Seçilenleri sohbete de ekle"
+    "addToChat": "Seçilenleri sohbete de ekle",
+    "held": "Duraklatıldı",
+    "heldBanner": "Görüşme duraklatıldı — devam etmek için oynat'a dokun.",
+    "hold": "Görüşmeyi duraklat/devam ettir",
+    "flipCamera": "Kamerayı çevir",
+    "bluetooth": "Bluetooth ses çıkışı",
+    "bluetoothTitle": "Ses çıkışı seç",
+    "bluetoothHint": "Bağlı cihazlardan birini seç. Arama sırasında yeni bir Bluetooth cihazı bağlanırsa ses otomatik olarak ona yönlendirilir.",
+    "noBluetoothDevices": "Bağlı Bluetooth veya kablolu cihaz bulunamadı.",
+    "audioAuto": "Otomatik (sistem)",
+    "audioAutoHint": "Bluetooth bağlıysa ona, değilse ahize/hoparlöre yönlendir",
+    "btA2dp": "Bluetooth (müzik/kaliteli ses)",
+    "btSco": "Bluetooth (arama sesi)",
+    "wiredDevice": "Kablolu kulaklık"
   },
   "callErrors": {
     "media_denied": "Mikrofon veya kamera izni verilmedi.",

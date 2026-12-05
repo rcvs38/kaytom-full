@@ -493,7 +493,20 @@
     "participantAdded": "{{name}} joined the call.",
     "inviteFailed": "The participant could not be added.",
     "onlyGroup": "Adding participants requires a group call.",
-    "addToChat": "Also add selected people to the chat"
+    "addToChat": "Also add selected people to the chat",
+    "held": "On hold",
+    "heldBanner": "Call is on hold — tap play to resume.",
+    "hold": "Hold / resume the call",
+    "flipCamera": "Flip camera",
+    "bluetooth": "Bluetooth audio output",
+    "bluetoothTitle": "Choose audio output",
+    "bluetoothHint": "Pick a connected device. If a new Bluetooth device connects during a call, audio is routed to it automatically.",
+    "noBluetoothDevices": "No connected Bluetooth or wired device found.",
+    "audioAuto": "Automatic (system)",
+    "audioAutoHint": "Route to Bluetooth if connected, otherwise earpiece/speaker",
+    "btA2dp": "Bluetooth (media / high quality)",
+    "btSco": "Bluetooth (call audio)",
+    "wiredDevice": "Wired headset"
   },
   "callErrors": {
     "media_denied": "Microphone or camera permission was denied.",

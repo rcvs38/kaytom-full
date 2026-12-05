@@ -53,6 +53,7 @@ android/app/google-services.json
 
 # Tomkay rölesinin yerel kuyruk dosyası (sunucu verisi)
 server/tomkay/data.json
+server/tomkay/update-state.json
 
 # Paketlenmiş uygulama çıktıları
 *.apk

@@ -28,14 +28,16 @@ export interface AppUpdateInfo {
 }
 
 interface KaytomUpdaterPlugin {
-  downloadAndInstall(options: { url: string; version: string }): Promise<{ ok: boolean; path?: string }>
+  downloadAndInstall(options: { url: string; version: string }): Promise<{ ok: boolean; path?: string; needsPermission?: boolean }>
   clearCache(): Promise<{ ok: boolean }>
+  canInstall(): Promise<{ allowed: boolean }>
+  openInstallSettings(): Promise<{ opened: boolean }>
 }
 
 const nativeUpdater = registerPlugin<KaytomUpdaterPlugin>('KaytomUpdater')
 
 const SEEN_KEY = 'kaytom_update_seen_v1'
-const DEFAULT_VERSION = '1.0.0'
+const DEFAULT_VERSION = '1.0.3'
 const UPDATE_EVENT = 'kaytom:app-update'
 
 /** Sunucunun buildCode türetmesiyle aynı: "1.0.0" -> 10000. */
@@ -296,8 +298,12 @@ function bindProgressChannels(): void {
  * Güncellemeyi indirir ve kurulumu başlatır:
  * Android → native indirme + sistem paket yükleyicisi; Electron → setup.exe
  * indirilip çalıştırılır; web → indirme bağlantısı açılır.
+ *
+ * Android'de "bilinmeyen kaynaklardan kurulum" izni yoksa sistem ayar ekranı
+ * açılır ve `needs_permission` döner; kullanıcı izni verdikten sonra
+ * `installUpdate` tekrar çağrılabilir.
  */
-export async function installUpdate(info: AppUpdateInfo): Promise<'installing' | 'launched' | 'opened' | 'failed'> {
+export async function installUpdate(info: AppUpdateInfo): Promise<'installing' | 'launched' | 'opened' | 'failed' | 'needs_permission'> {
   if (!info?.version) return 'failed'
   bindProgressChannels()
 
@@ -305,6 +311,10 @@ export async function installUpdate(info: AppUpdateInfo): Promise<'installing' |
     if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
       if (!info.apkUrl) return 'failed'
       const result = await nativeUpdater.downloadAndInstall({ url: info.apkUrl, version: info.version })
+      if (result?.needsPermission === true) {
+        await openInstallSettings()
+        return 'needs_permission'
+      }
       return result?.ok === true ? 'installing' : 'failed'
     }
   } catch {
@@ -326,6 +336,27 @@ export async function installUpdate(info: AppUpdateInfo): Promise<'installing' |
     return 'opened'
   } catch {
     return 'failed'
+  }
+}
+
+/** Android'de "bilinmeyen kaynaklardan kurulum" izni var mı? */
+export async function canInstallApk(): Promise<boolean> {
+  if (!isNativeAndroid()) return true
+  try {
+    const result = await nativeUpdater.canInstall()
+    return result?.allowed !== false
+  } catch {
+    return true
+  }
+}
+
+/** Android "bilinmeyen kaynaklardan kurulum" ayar ekranını açar. */
+export async function openInstallSettings(): Promise<void> {
+  if (!isNativeAndroid()) return
+  try {
+    await nativeUpdater.openInstallSettings()
+  } catch {
+    /* ayar ekranı açılamazsa sessizce geç */
   }
 }
 

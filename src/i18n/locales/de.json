@@ -493,7 +493,20 @@
     "participantAdded": "{{name}} wurde zum Anruf hinzugefügt.",
     "inviteFailed": "Der Teilnehmer konnte nicht hinzugefügt werden.",
     "onlyGroup": "Teilnehmer können nur bei Gruppenanrufen hinzugefügt werden.",
-    "addToChat": "Ausgewählte auch zum Chat hinzufügen"
+    "addToChat": "Ausgewählte auch zum Chat hinzufügen",
+    "held": "Pausiert",
+    "heldBanner": "Anruf ist pausiert — tippe auf Play, um fortzufahren.",
+    "hold": "Anruf pausieren / fortsetzen",
+    "flipCamera": "Kamera wechseln",
+    "bluetooth": "Bluetooth-Audioausgabe",
+    "bluetoothTitle": "Audioausgabe wählen",
+    "bluetoothHint": "Wähle ein verbundenes Gerät. Wenn sich während des Anrufs ein Bluetooth-Gerät verbindet, wird das Audio automatisch dorthin umgeleitet.",
+    "noBluetoothDevices": "Kein verbundenes Bluetooth- oder Kabelgerät gefunden.",
+    "audioAuto": "Automatisch (System)",
+    "audioAutoHint": "Zu Bluetooth leiten, falls verbunden, sonst Hörer/Lautsprecher",
+    "btA2dp": "Bluetooth (Medien / hohe Qualität)",
+    "btSco": "Bluetooth (Anrufaudio)",
+    "wiredDevice": "Kabelgebundenes Headset"
   },
   "callErrors": {
     "media_denied": "Mikrofon- oder Kameraberechtigung wurde verweigert.",

@@ -8,6 +8,9 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.RouteInfo;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.PowerManager;
 import android.util.Log;
 
 import com.getcapacitor.JSObject;
@@ -23,6 +26,10 @@ import java.net.InetAddress;
  * Aktif ağ bilgisini döndürür ve Wi-Fi/mobil veri geçişlerini WebView'e
  * `networkChanged` event'i olarak bildirir. Böylece MQTT soketi eski ağda
  * takılıp kalmaz; sinyal katmanı yeni ağ üzerinden hemen yeniden bağlanır.
+ *
+ * Ayrıca aktif görüntülü arama sırasında Wi-Fi ve işlemcinin uyku moduna
+ * geçip hız düşürmesini engelleyen WifiLock (FULL_LOW_LATENCY / FULL_HIGH_PERF)
+ * ve PARTIAL_WAKE_LOCK tutar; arama bitince serbest bırakır.
  */
 @CapacitorPlugin(name = "KaytomNetwork")
 public class KaytomNetworkPlugin extends Plugin {
@@ -32,6 +39,9 @@ public class KaytomNetworkPlugin extends Plugin {
     private ConnectivityManager.NetworkCallback networkCallback;
     private boolean callbackRegistered;
     private String lastSignature = "";
+
+    private WifiManager.WifiLock wifiLock;
+    private PowerManager.WakeLock wakeLock;
 
     @Override
     public void load() {
@@ -197,5 +207,102 @@ public class KaytomNetworkPlugin extends Plugin {
         result.put("subnet", subnet);
         result.put("transport", transportOf(network));
         return result;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Aktif arama kilitleri: Wi-Fi + CPU (Doze'a karşı)                    */
+    /* ------------------------------------------------------------------ */
+
+    @PluginMethod
+    public void acquireCallLocks(PluginCall call) {
+        try {
+            acquireWifiLock();
+            acquireWakeLock();
+            JSObject result = new JSObject();
+            result.put("ok", true);
+            result.put("wifi", wifiLock != null);
+            result.put("wake", wakeLock != null);
+            call.resolve(result);
+        } catch (Exception ex) {
+            call.reject("locks_failed", ex.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void releaseCallLocks(PluginCall call) {
+        try {
+            releaseWifiLock();
+            releaseWakeLock();
+            JSObject result = new JSObject();
+            result.put("ok", true);
+            call.resolve(result);
+        } catch (Exception ex) {
+            call.reject("locks_release_failed", ex.getMessage());
+        }
+    }
+
+    private void acquireWifiLock() {
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) return;
+            WifiManager manager = (WifiManager) getContext().getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+            if (manager == null) return;
+            int mode;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Sürüm Q+ : düşük gecikmeli tam güç (WebRTC için en iyisi).
+                mode = WifiManager.WIFI_MODE_FULL_LOW_LATENCY;
+            } else {
+                mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+            }
+            WifiManager.WifiLock lock = manager.createWifiLock(mode, "kaytom:call-wifi");
+            lock.setReferenceCounted(false);
+            lock.acquire();
+            wifiLock = lock;
+            Log.d(TAG, "WifiLock acquired");
+        } catch (Exception ex) {
+            Log.w(TAG, "WifiLock alinamadi: " + ex.getMessage());
+        }
+    }
+
+    private void releaseWifiLock() {
+        try {
+            if (wifiLock != null) {
+                if (wifiLock.isHeld()) wifiLock.release();
+                wifiLock = null;
+                Log.d(TAG, "WifiLock released");
+            }
+        } catch (Exception ex) {
+            Log.w(TAG, "WifiLock birakilamadi: " + ex.getMessage());
+        }
+    }
+
+    private void acquireWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) return;
+            PowerManager manager = (PowerManager) getContext().getApplicationContext()
+                    .getSystemService(Context.POWER_SERVICE);
+            if (manager == null) return;
+            // PARTIAL_WAKE_LOCK: ekranı açmadan CPU'yu uyanık tutar; Doze'a geçişi geciktirir.
+            PowerManager.WakeLock lock = manager.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK, "kaytom:call-cpu");
+            lock.setReferenceCounted(false);
+            lock.acquire();
+            wakeLock = lock;
+            Log.d(TAG, "WakeLock acquired");
+        } catch (Exception ex) {
+            Log.w(TAG, "WakeLock alinamadi: " + ex.getMessage());
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null) {
+                if (wakeLock.isHeld()) wakeLock.release();
+                wakeLock = null;
+                Log.d(TAG, "WakeLock released");
+            }
+        } catch (Exception ex) {
+            Log.w(TAG, "WakeLock birakilamadi: " + ex.getMessage());
+        }
     }
 }

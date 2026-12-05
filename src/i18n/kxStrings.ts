@@ -477,6 +477,9 @@ const S: Record<string, Row> = {
   'update.opened': ['İndirme bağlantısı açıldı.', 'Download link opened.', 'Download-Link geöffnet.'],
   'update.mb': ['{{received}} / {{total}} MB', '{{received}} / {{total}} MB', '{{received}} / {{total}} MB'],
   'update.close': ['Kapat', 'Close', 'Schließen'],
+  'update.installPermission': ['Kurulumu başlatmak için KAYTOM\'a "bilinmeyen kaynaklardan kurulum" izni vermen gerekiyor. İzin ekranını aç ve "Bu kaynağa izin ver"i etkinleştir.', 'To start the install, KAYTOM needs the "install from unknown sources" permission. Open the settings screen and allow it.', 'Um die Installation zu starten, benötigt KAYTOM die Erlaubnis "aus unbekannten Quellen installieren". Erlaube sie im Einstellungsbildschirm.'],
+  'update.grantPermission': ['İzni Ver ve Tekrar Dene', 'Grant Permission & Retry', 'Erlaubnis erteilen & erneut versuchen'],
+  'update.tryAgain': ['İzin Verildi — Tekrar Dene', 'Granted — Try Again', 'Erteilt — Erneut versuchen'],
 }
 
 /** Doğrudan `callErrors` ad alanına eklenen arama hata metinleri. */
