@@ -69,10 +69,14 @@ if ($hasExe) { $body['exeUrl'] = "https://github.com/$Owner/$Repo/releases/downl
 
 Write-Host "[2/2] Sunucuya bildiriliyor: $Relay/api/update/publish"
 if (-not $Pin) { throw 'Sunucuya yayin icin -Pin (sahip ADMIN_KEY) gerekli.' }
+# Sunucu anahtarı `Authorization: Bearer` veya `?key=` ile doğrular; gövdedeki
+# `key` alanı update.js publish() denetimi için de taşınır (ikisi birden).
+$headers = @{ Authorization = "Bearer $Pin" }
 $result = Invoke-RestMethod -Method Post -Uri "$Relay/api/update/publish" `
+  -Headers $headers `
   -Body ($body | ConvertTo-Json -Compress) `
   -ContentType 'application/json; charset=utf-8' `
-  -TimeoutSec 30
+  -TimeoutSec 60
 
 Write-Host ""
 Write-Host "YAYIN HAZIR:"
