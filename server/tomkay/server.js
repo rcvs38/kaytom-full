@@ -44,24 +44,38 @@ const validKey = s => typeof s === 'string' && Buffer.from(s, 'base64').length =
 // telefon eşleştirme tablosu ve gönderim adreslemesi birbirini bulamıyordu.
 function normalizePhoneNumber(phone) {
   if (typeof phone !== 'string') return null;
-  let digits = phone.replace(/\D/g, '');
+  const raw = phone.trim();
+  if (!raw) return null;
+
+  // Açık uluslararası biçim (+90..., +49...) olduğu gibi korunur.
+  if (raw.startsWith('+')) {
+    const plusDigits = raw.replace(/\D/g, '');
+    return plusDigits ? '+' + plusDigits : null;
+  }
+
+  let digits = raw.replace(/\D/g, '');
   if (!digits) return null;
-  // "00..." ülke kodu öneki olduğu gibi bırakılır
+
+  // "00..." uluslararası öneki: +90..., +49...
   if (digits.startsWith('00')) {
-    digits = digits.substring(2);
+    const rest = digits.substring(2);
+    return rest ? '+' + rest : null;
   }
-  if (digits.startsWith('49') && digits.length >= 11 && !digits.startsWith('490')) {
-    // Zaten uluslararası Almanya koduyla: +4917682235965 / 4917682235965
-    digits = '+' + digits;
-  } else if (digits.startsWith('0')) {
-    // Ulusal biçim (0176...): ülke kodunu ekle
-    digits = '+49' + digits.substring(1);
-  } else {
-    // Çıplak numara: Almanya varsay
-    digits = '+49' + digits;
-  }
-  digits = digits.replace(/\+\+/g, '+');
-  return digits;
+
+  // Ülke kodu zaten yazılmış çıplak biçimler.
+  // Türkiye: 90 + 10 hane = 12 hane (905421522438)
+  if (/^90\d{10}$/.test(digits)) return '+' + digits;
+  // Almanya: 49 + en az 9 hane (4917682235965)
+  if (/^49\d{9,12}$/.test(digits)) return '+' + digits;
+
+  // Ulusal biçim: baştaki 0 (varsa) kaldırılır, desenle ülke kodu seçilir.
+  const national = digits.replace(/^0/, '');
+  // Türkiye mobil: 5XXXXXXXXX (10 hane)
+  if (/^5\d{9}$/.test(national)) return '+90' + national;
+  // Almanya ulusal (mobil 15x/16x/17x ve sabit hatlar)
+  if (/^1[5-7]\d{8,9}$/.test(national)) return '+49' + national;
+  // Geriye dönük uyum: bilinmeyen ulusal numaralar Almanya kabul edilir.
+  return '+49' + national;
 }
 // Gercek telefon numarasi mi? Hex Tomkay ID'leri (21-24 kartkter, a-f harfleri
 // icerir) telefonla karistirilamaz; aksi halde 'send'/'call-start' hedefi
@@ -73,7 +87,7 @@ function looksLikePhone(value) {
 }
 // /health yanitinda gorunur: Render'daki canli sunucunun hangi surumu
 // calistirdigini tek istekle dogrulamak icin artirilir.
-const RELAY_VERSION = '2026-12-05.2';
+const RELAY_VERSION = '2026-12-06.1';
 const PROTOCOL = 1;
 const STARTED_AT = Date.now();
 
@@ -781,13 +795,16 @@ function start(port, dbFile) {
 
         // Çevrimdışıysa veya çağrı sinyaliyse FCM push gönder.
         const fcmToken = db.fcm[receiverId];
+        const hintIn = (m.hint && typeof m.hint === 'object') ? m.hint : {};
+        // isCall, FCM token olmayan çevrimdışı kullanıcı dalında da kullanılıyor;
+        // bu yüzden blok dışında tanımlanır (eski kod ReferenceError veriyordu).
+        const isCall = hintIn.kind === 'call' || hintIn.type === 'call';
         if (fcmToken) {
-          const hintIn = (m.hint && typeof m.hint === 'object') ? m.hint : {};
-          const isCall = hintIn.kind === 'call' || hintIn.type === 'call';
           const hint = isCall ? {
             type: 'call',
             kind: 'call',
             from: ws.id,
+            fromName: String(hintIn.fromName || '').slice(0, 60),
             priority: 'high',
             title: hintIn.fromName ? 'Incoming call from ' + String(hintIn.fromName).slice(0, 40) : 'Incoming Call',
             body: hintIn.callKind === 'video' ? 'Incoming video call' : 'Incoming voice call',
@@ -908,13 +925,18 @@ function start(port, dbFile) {
         // Her durumda FCM push gönder (yüksek öncelikli, full screen intent)
         const fcmToken = db.fcm[receiverId];
         if (fcmToken) {
+          const callerName = db.users[ws.id]?.displayName
+            || db.users[ws.id]?.name
+            || db.phones[ws.id]
+            || '';
           const hint = {
             type: 'call',
             kind: 'call',
             from: ws.id,
+            fromName: callerName,
             priority: 'high',
             title: 'Incoming ' + (callData.type === 'video' ? 'Video' : 'Voice') + ' Call',
-            body: 'Incoming ' + (callData.type === 'video' ? 'video' : 'voice') + ' call from ' + ws.id.substring(0, 8) + '...',
+            body: 'Incoming ' + (callData.type === 'video' ? 'video' : 'voice') + ' call' + (callerName ? ' from ' + callerName : ''),
             callId,
             callType: callData.type,
             fullScreenIntent: true,

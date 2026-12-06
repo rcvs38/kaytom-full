@@ -39,6 +39,21 @@ export function phoneDigits(value: string): string {
  * numarasından biliniyorsa ulusal formatlı rehber kayıtlarını da doğru
  * ülke koduna bağlar.
  */
+/**
+ * Ulusal (baştaki 0 temizlenmiş) rakamlardan ülke kodunu tahmin eder.
+ * Cihazın kendi numarası bilinmediğinde `0542...` gibi girişlerin yanlış
+ * ülke koduna (+49) bağlanmasını önler; TR mobil ve DE numaraları tanınır.
+ */
+function inferDialCodeFromNational(digits: string): string {
+  if (!digits) return ''
+  // Türkiye mobil: 5XXXXXXXXX (10 hane)
+  if (/^5\d{9}$/.test(digits)) return '+90'
+  // Almanya mobil/sabit: 15/16/17 ile başlayan 10-11 haneli numaralar
+  if (/^1[5-7]\d{8,9}$/.test(digits)) return '+49'
+  if (/^[2-9]\d{8,10}$/.test(digits)) return '+49'
+  return ''
+}
+
 export function toE164(value: string, defaultDialCode = ''): string {
   const raw = String(value ?? '').trim()
   if (!raw) return ''
@@ -55,7 +70,11 @@ export function toE164(value: string, defaultDialCode = ''): string {
   // Almanya'da abone numarası 11 haneye kadar çıkabildiği için eski `<= 10`
   // sınırı bu numaraları yanlışlıkla "+1..." olarak yorumluyordu.
   if (fallback && digits.length <= 11 && !digits.startsWith(fallback)) return `+${fallback}${digits}`
-  return `+${digits}`
+  // Ülke kodu bilinmiyor: baştaki ulusal 0'i at ve heuristik ülke kodu uygula.
+  const national = digits.replace(/^0/, '')
+  const inferred = inferDialCodeFromNational(national)
+  if (inferred) return `+${phoneDigits(inferred)}${national}`
+  return `+${national}`
 }
 
 /** Sinyal kanalı için kararlı anahtar: mümkünse E.164, değilse rakamlar. */
@@ -73,10 +92,22 @@ export function canonicalPhone(value: string, defaultDialCode = ''): string {
 
 /** E.164 numaradan bilinen alan kodunu bulur. */
 export function dialCodeFromPhone(value: string): string {
-  const digits = phoneDigits(value)
+  const raw = String(value ?? '').trim()
+  const digits = phoneDigits(raw)
   if (!digits) return ''
+  const explicitInternational = raw.startsWith('+') || raw.startsWith('00')
+  // "+" veya "00" yoksa numara çoğunlukla ulusaldır ("0542...", "542...",
+  // "0176..."): "+1" gibi kısa kodların yanlış eşleşmesini önlemek için önce
+  // ulusal desenlerden ülke kodu tahmin edilir.
+  if (!explicitInternational) {
+    const inferred = inferDialCodeFromNational(digits.replace(/^0/, ''))
+    if (inferred) return inferred
+  }
   const matches = DIAL_CODES.filter((item) => digits.startsWith(phoneDigits(item.code)))
-  return matches.sort((a, b) => phoneDigits(b.code).length - phoneDigits(a.code).length)[0]?.code ?? ''
+  if (matches.length > 0) {
+    return matches.sort((a, b) => phoneDigits(b.code).length - phoneDigits(a.code).length)[0]?.code ?? ''
+  }
+  return inferDialCodeFromNational(digits.replace(/^0/, ''))
 }
 
 /** Giriş alanındaki ulusal kısmı ayıklar. */

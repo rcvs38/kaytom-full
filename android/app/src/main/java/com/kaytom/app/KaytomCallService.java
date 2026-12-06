@@ -23,6 +23,8 @@ import androidx.core.app.NotificationCompat;
 public class KaytomCallService extends Service {
     public static String CHANNEL_ID = "kaytom_call_channel";
     public static final String MESSAGE_CHANNEL_ID = "kaytom_message_channel";
+    /** Aktif görüşme sırasında kullanılan sessiz, düşük öncelikli servis kanalı. */
+    public static final String SERVICE_CHANNEL_ID = "kaytom_service_channel_v1";
     private static final int ONGOING_NOTIFICATION_ID = 9101;
     private static final int INCOMING_NOTIFICATION_ID = 9102;
     private static final String WAKE_LOCK_TAG = "Kaytom:CallSignaling";
@@ -52,6 +54,29 @@ public class KaytomCallService extends Service {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                 .build();
+    }
+
+    /**
+     * Yalnızca AKTİF görüşme sırasında kullanılan servis bildirimi kanalı.
+     * Sessizdir: ses yok, titreşim yok, rozet yok. Böylece "bağlantı aktif"
+     * bildirimi hiçbir zaman bip sesi çıkarmaz.
+     */
+    public static void ensureServiceChannel(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager =
+                    (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null && manager.getNotificationChannel(SERVICE_CHANNEL_ID) == null) {
+                NotificationChannel channel = new NotificationChannel(
+                        SERVICE_CHANNEL_ID, "KAYTOM Görüşme Servisi", NotificationManager.IMPORTANCE_MIN);
+                channel.setDescription("Yalnızca aktif görüşme sırasında gösterilir");
+                channel.setSound(null, null);
+                channel.enableVibration(false);
+                channel.enableLights(false);
+                channel.setShowBadge(false);
+                channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
+                manager.createNotificationChannel(channel);
+            }
+        }
     }
 
     public static void ensureMessageChannel(Context context) {
@@ -99,14 +124,18 @@ public class KaytomCallService extends Service {
     }
 
     public static Notification ongoingNotification(Context context) {
-        ensureChannel(context);
-        return new NotificationCompat.Builder(context, CHANNEL_ID)
+        ensureServiceChannel(context);
+        return new NotificationCompat.Builder(context, SERVICE_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle("KAYTOM")
-                .setContentText("Arama bağlantısı aktif")
+                .setContentText("Görüşme sürüyor")
                 .setOngoing(true)
+                .setSilent(true)
                 .setCategory(Notification.CATEGORY_SERVICE)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setSound(null)
+                .setVibrate(null)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
                 .setContentIntent(openAppIntent(context, 9110))
                 .build();
     }
@@ -133,7 +162,6 @@ public class KaytomCallService extends Service {
                 .setVibrate(new long[]{0, 500, 200, 500})
                 .setContentIntent(open)
                 .setFullScreenIntent(open, true)
-                .addAction(android.R.drawable.ic_menu_call, "Aç", open)
                 .build();
         NotificationManager manager =
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -149,17 +177,37 @@ public class KaytomCallService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        ensureChannel(this);
+        ensureServiceChannel(this);
         startForeground(ONGOING_NOTIFICATION_ID, ongoingNotification(this));
         acquireWakeLock();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        ensureChannel(this);
+        ensureServiceChannel(this);
         startForeground(ONGOING_NOTIFICATION_ID, ongoingNotification(this));
         acquireWakeLock();
-        return START_STICKY;
+        // START_STICKY, kullanıcı uygulamayı kapattıktan sonra servisi diriltiyor
+        // ve pil tüketimine neden oluyordu. Görüşme bitince/aidat kapanınca
+        // servis kendiliğinden yeniden başlamamalı.
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Recents'ten kaydırıp kapatma: aktif görüşme yoksa servisi ve
+        // bildirimleri tamamen temizle.
+        releaseWakeLock();
+        hideIncoming(this);
+        NotificationManager manager =
+                (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) {
+            manager.cancel(ONGOING_NOTIFICATION_ID);
+            manager.cancelAll();
+        }
+        stopForeground(true);
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
     }
 
     private void acquireWakeLock() {

@@ -76,7 +76,8 @@
     "error": "Error",
     "success": "Success",
     "todayAt": "Today at {{time}}",
-    "yesterdayAt": "Yesterday at {{time}}"
+    "yesterdayAt": "Yesterday at {{time}}",
+    "phoneRequired": "Phone number required"
   },
   "welcome": {
     "title": "Welcome to KAYTOM",
@@ -156,9 +157,11 @@
     "lastMessageFile": "File",
     "pinned": "Pinned",
     "onlineNow": "{{count}} online",
-    "calls": "Calls"
+    "calls": "Calls",
+    "newChatTooltip": "Add a new contact or start a chat"
   },
   "chat": {
+    "contactInfo": "Contact Info",
     "typeMessage": "Type a message...",
     "attachFile": "Attach file",
     "emoji": "Emoji",
@@ -605,7 +608,9 @@
     "registrationDisabled": "Registration is currently closed.",
     "requireVerification": "Require email verification",
     "requireVerificationHint": "Requires email confirmation after sign-up.",
-    "minPasswordLength": "Minimum password length"
+    "minPasswordLength": "Minimum password length",
+    "tabSummary": "Summary",
+    "tabLicense": "License"
   },
   "qr": {
     "title": "QR code",

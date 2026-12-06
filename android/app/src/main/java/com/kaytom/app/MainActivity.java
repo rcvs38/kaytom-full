@@ -292,6 +292,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         if (permissionWizard != null) permissionWizard.dismissDialog();
+        // Uygulama tamamen kapatılıyorsa (son uygulamalardan kaydırma dahil)
+        // bildirimleri ve arka plan servisini temizle.
+        if (isFinishing()) cleanupOnExit();
         super.onDestroy();
     }
 
@@ -303,6 +306,26 @@ public class MainActivity extends BridgeActivity {
             wakeScreen();
             setShowWhenLocked(true);
             setTurnScreenOn(true);
+        }
+    }
+
+    /**
+     * Kullanıcı uygulamayı son uygulamalar ekranından kaydırıp kapattığında
+     * Activity yok edilir. Aktif görüşme yoksa tüm bildirimleri ve arka plan
+     * servisini temizle; böylece üst bildirim çubuğunda simge kalmaz.
+     * (Servis tarafındaki asıl temizlik KaytomCallService.onTaskRemoved'da.)
+     */
+    private void cleanupOnExit() {
+        try {
+            NotificationManager notificationManager = getSystemService(NotificationManager.class);
+            if (notificationManager != null) {
+                notificationManager.cancelAll();
+                Log.i(TAG, "Tüm bildirimler temizlendi (uygulama kapatıldı)");
+            }
+            stopService(new Intent(this, KaytomCallService.class));
+            Log.i(TAG, "KaytomCallService durduruldu (uygulama kapatıldı)");
+        } catch (Exception e) {
+            Log.e(TAG, "Kapatma temizlik hatası", e);
         }
     }
 }

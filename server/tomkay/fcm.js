@@ -110,6 +110,8 @@ function cleanHint(hint) {
   
   // Ortak alanlar — caller gerçek eş kaynağı; ayrılmış "from" YERİNE "caller" kullanılır.
   data.caller = text(hint.from || hint.caller, 80);
+  // Görünen arayan adı (varsa) — istemci "caller" yerine bunu gösterir.
+  if (hint.fromName) data.fromName = text(hint.fromName, 80);
   if (hint.title) data.title = text(hint.title, 80);
   if (hint.body) data.body = text(hint.body, 160);
   if (hint.priority) data.prio = text(hint.priority, 10);
@@ -162,11 +164,17 @@ async function sendOne(token, data) {
     token,
     data,
     android: {
+      // Data-only + HIGH öncelik: uygulama kapalı/arka planda olsa bile
+      // FirebaseMessagingService.onMessageReceived anında çalışır.
       priority: 'HIGH',
-      ttl: '60s',
+      // Arama sinyali bayatlamadan iletilmeli; mesajlar ise kısa süre kuyrukta
+      // kalabilsin (cihaz çevrimdışıyken kaybolmasın).
+      ttl: data.kind === 'call' ? '0s' : '3600s',
     },
     apns: {
-      headers: { 'apns-priority': '10'},
+      headers: data.kind === 'call'
+        ? { 'apns-priority': '10', 'apns-push-type': 'background' }
+        : { 'apns-priority': '5' },
     },
   };
   

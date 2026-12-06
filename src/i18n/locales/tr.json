@@ -76,7 +76,8 @@
     "error": "Hata",
     "success": "Başarılı",
     "todayAt": "Bugün {{time}}",
-    "yesterdayAt": "Dün {{time}}"
+    "yesterdayAt": "Dün {{time}}",
+    "phoneRequired": "Telefon numarası gerekli"
   },
   "welcome": {
     "title": "KAYTOM'a hoş geldin",
@@ -160,6 +161,7 @@
     "calls": "Aramalar"
   },
   "chat": {
+    "contactInfo": "Kişi Bilgisi",
     "typeMessage": "Bir mesaj yaz...",
     "attachFile": "Dosya ekle",
     "emoji": "Emoji",
@@ -607,7 +609,9 @@
     "registrationDisabled": "Yeni kayıt şu anda kapalı.",
     "requireVerification": "E-posta doğrulaması zorunlu",
     "requireVerificationHint": "Kayıt sonrası e-posta onayı gerektirir.",
-    "minPasswordLength": "Minimum şifre uzunluğu"
+    "minPasswordLength": "Minimum şifre uzunluğu",
+    "tabSummary": "Özet",
+    "tabLicense": "Lisans"
   },
   "qr": {
     "title": "QR kod",

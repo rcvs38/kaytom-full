@@ -102,7 +102,7 @@ public class KaytomRelayPlugin extends Plugin {
     @Override
     public void load() {
         super.load();
-        startServer();
+        // Otomatik başlatma kaldırıldı - yalnızca açıkça start() çağrıldığında başlar
     }
 
     @Override

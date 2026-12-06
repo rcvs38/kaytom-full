@@ -76,7 +76,8 @@
     "error": "Fehler",
     "success": "Erfolg",
     "todayAt": "Heute um {{time}}",
-    "yesterdayAt": "Gestern um {{time}}"
+    "yesterdayAt": "Gestern um {{time}}",
+    "phoneRequired": "Telefonnummer erforderlich"
   },
   "welcome": {
     "title": "Willkommen bei KAYTOM",
@@ -156,9 +157,11 @@
     "lastMessageFile": "Datei",
     "pinned": "Angeheftet",
     "onlineNow": "{{count}} online",
-    "calls": "Anrufe"
+    "calls": "Anrufe",
+    "newChatTooltip": "Neuen Kontakt hinzufügen oder Chat starten"
   },
   "chat": {
+    "contactInfo": "Kontaktinfo",
     "typeMessage": "Nachricht schreiben...",
     "attachFile": "Datei anhängen",
     "emoji": "Emoji",
@@ -605,7 +608,9 @@
     "registrationDisabled": "Registrierung ist derzeit geschlossen.",
     "requireVerification": "E-Mail-Bestätigung erforderlich",
     "requireVerificationHint": "Nach der Registrierung ist eine E-Mail-Bestätigung erforderlich.",
-    "minPasswordLength": "Minimale Passwortlänge"
+    "minPasswordLength": "Minimale Passwortlänge",
+    "tabSummary": "Übersicht",
+    "tabLicense": "Lizenz"
   },
   "qr": {
     "title": "QR-Code",
@@ -782,5 +787,12 @@
     "deleted": "Anrufeintrag gelöscht.",
     "cleared": "Anrufeinträge gelöscht.",
     "unknown": "Unbekannter Kontakt"
+  },
+  "newChat": {
+    "searchOrPhone": "Name, E-Mail oder Telefonnummer suchen",
+    "addNonContact": "Person ohne Kontakt hinzufügen",
+    "saveToContacts": "In meinen Kontakten speichern",
+    "startChat": "Chat starten",
+    "existingContacts": "Vorhandene KAYTOM-Benutzer"
   }
 }

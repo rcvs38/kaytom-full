@@ -1896,13 +1896,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(OWN_PHONE_EVENT, handler)
   }, [])
 
+  // Ön plan servisi YALNIZCA aktif bir görüşme (gelen/giden/çalıyor/aktif)
+  // sırasında çalışır. Eskiden giriş yapılır yapılmaz başlatılıyordu; bu da
+  // sürekli "bağlantı aktif" bildirimi, bip sesi ve yüksek pil tüketimi
+  // yaratıyordu. Bekleme (idle) durumunda uygulama arka planda sıfır pil
+  // harcar; gelen aramaları FCM push uyandırır.
   useEffect(() => {
-    if (!me?.id) {
+    const active = Boolean(call && call.status !== 'ended')
+    if (!me?.id || !active) {
       void stopCallService()
       return
     }
     void startCallService()
-  }, [me?.id])
+  }, [me?.id, call?.status])
 
   useEffect(() => {
     const current = meRef.current
