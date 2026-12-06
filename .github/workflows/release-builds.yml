@@ -75,8 +75,9 @@ jobs:
         env:
           V: ${{ needs.resolve-version.outputs.version }}
         run: |
+          # versionCode depodaki değeriyle korunur (AGENTS: her sürümde +1).
+          # Böylece OTA zincirinde sürüm düşürme (VERSION_DOWNGRADE) yaşanmaz.
           node -e "const fs=require('fs');let s=fs.readFileSync('android/app/build.gradle','utf8');\
-            s=s.replace(/versionCode\s+\d+/, 'versionCode 1');\
             s=s.replace(/versionName\s+\"[^\"]+\"/, 'versionName \"'+process.env.V+'\"');\
             fs.writeFileSync('android/app/build.gradle',s)"
 
