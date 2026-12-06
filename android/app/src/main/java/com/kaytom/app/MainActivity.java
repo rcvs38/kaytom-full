@@ -81,6 +81,14 @@ public class MainActivity extends BridgeActivity {
         
         // Arama için yüksek öncelikli bildirim kanalı oluştur (Android 8.0+)
         createCallNotificationChannel();
+        // Önceki sürümden kalan kalıcı "bağlantı aktif" (id 9101) bildirimi
+        // uygulama güncellendikten sonra da görünebilir; açılışta temizle.
+        try {
+            NotificationManager staleManager = getSystemService(NotificationManager.class);
+            if (staleManager != null) staleManager.cancel(9101);
+        } catch (Exception ignored) {
+            // NotificationManager yoksa yapılacak bir şey yok.
+        }
         // Capacitor eklentileri Bridge olusturulmadan once kaydedilir; cap sync
         // capacitor.plugins.json dosyasini yeniden urettigi icin yerel eklentiyi
         // burada register etmek zorunludur.
