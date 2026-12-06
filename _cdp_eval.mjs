@@ -1,0 +1,10 @@
+﻿import fs from 'fs';
+const [wsUrl, exprFile] = process.argv.slice(2);
+const expr = fs.readFileSync(exprFile,'utf8');
+const ws=new WebSocket(wsUrl);
+let id=0; const send=(m,p={})=>new Promise((res,rej)=>{const msg={id:++id,method:m,params:p}; const h=(e)=>{const d=JSON.parse(e.data); if(d.id===msg.id){ws.removeEventListener('message',h); d.error?rej(d.error):res(d.result);}}; ws.addEventListener('message',h); ws.send(JSON.stringify(msg));});
+ws.addEventListener('open', async()=>{ try{ await send('Runtime.enable');
+ const r=await send('Runtime.evaluate',{expression:expr,awaitPromise:true,returnByValue:true});
+ console.log(typeof r.result.value==='string'?r.result.value:JSON.stringify(r.result.value));
+ process.exit(0);}catch(e){console.error(String(e)); process.exit(1)}});
+setTimeout(()=>{console.error('timeout'); process.exit(1)},30000);

@@ -23,6 +23,12 @@ export type TomkayPeer = {
   edPub: string
   xPub: string
   phone?: string
+  /** Sunucuya aktif bir soketle bağlı (uygulama açık). */
+  online?: boolean
+  /** Sunucuda kayıtlı bir Tomkay kullanıcısı. */
+  registered?: boolean
+  /** FCM jetonu kayıtlı; uygulama kapalıyken bile uyandırılabilir. */
+  pushReady?: boolean
 }
 
 const encoder = new TextEncoder()

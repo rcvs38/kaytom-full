@@ -252,6 +252,8 @@
     "typing": "yazıyor...",
     "typingTwo": "yazıyor...",
     "online": "Çevrimiçi",
+    "available": "Ulaşılabilir (Arka Plan Aktif)",
+    "unregistered": "Kayıtlı değil",
     "lastSeen": "Son görülme {{time}}",
     "lastSeenMinutes": "Son görülme {{count}} dk önce",
     "lastSeenHours": "Son görülme {{count}} sa önce",

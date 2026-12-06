@@ -100,7 +100,7 @@ export type TomkayIncoming = {
 export type TomkayHandlers = {
   onReady?: (identity: TomkayIdentity) => void
   onMessage?: (message: TomkayIncoming) => void
-  onPresence?: (list: Array<{ id: string; online: boolean }>) => void
+  onPresence?: (list: Array<{ id: string; online: boolean; registered?: boolean; pushReady?: boolean }>) => void
 }
 
 let socket: WebSocket | null = null
@@ -484,12 +484,27 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
   if (message?.t === 'user' || message?.t === 'users') {
     const list = message.t === 'users' && Array.isArray(message.users) ? message.users : [message]
     list.forEach((peer: TomkayPeer) => {
-      if (peer?.id && peer.xPub && peer.edPub) peers.set(peer.id, peer)
+      cacheTomkayPeer(peer)
     })
     return
   }
 
   if (message?.t === 'presence' && Array.isArray(message.list)) {
+    // Presence çerçevesi her zaman güncel durumu taşır; önbellekteki eşin
+    // çevrimiçi/arka plan uygunluk alanlarını da tazele.
+    message.list.forEach((item: Partial<TomkayPeer> & { id?: unknown }) => {
+      if (!item?.id) return
+      const cached = peers.get(String(item.id))
+      if (!cached) return
+      const next: TomkayPeer = {
+        ...cached,
+        ...(typeof item.online === 'boolean' ? { online: item.online } : {}),
+        ...(typeof item.registered === 'boolean' ? { registered: item.registered } : {}),
+        ...(typeof item.pushReady === 'boolean' ? { pushReady: item.pushReady } : {}),
+      }
+      peers.set(next.id, next)
+      if (next.phone) peers.set(canonicalPhone(next.phone) || next.phone, next)
+    })
     handlers.onPresence?.(message.list)
     return
   }
@@ -919,6 +934,9 @@ function cacheTomkayPeer(raw: Partial<TomkayPeer> & { id?: unknown; edPub?: unkn
     edPub: String(raw.edPub),
     xPub: String(raw.xPub),
     phone: raw.phone ? String(raw.phone) : undefined,
+    ...(typeof raw.online === 'boolean' ? { online: raw.online } : {}),
+    ...(typeof raw.registered === 'boolean' ? { registered: raw.registered } : {}),
+    ...(typeof raw.pushReady === 'boolean' ? { pushReady: raw.pushReady } : {}),
   }
   peers.set(peer.id, peer)
   if (peer.phone) peers.set(canonicalPhone(peer.phone) || peer.phone, peer)

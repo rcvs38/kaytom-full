@@ -252,6 +252,8 @@
     "typing": "schreibt...",
     "typingTwo": "schreiben...",
     "online": "Online",
+    "available": "Erreichbar (Hintergrund Aktiv)",
+    "unregistered": "Nicht Registriert",
     "lastSeen": "Zuletzt gesehen {{time}}",
     "lastSeenMinutes": "Zuletzt vor {{count}} Min. gesehen",
     "lastSeenHours": "Zuletzt vor {{count}} Std. gesehen",

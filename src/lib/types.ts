@@ -16,6 +16,17 @@ export type MemberRole = 'admin' | 'member'
 export type CallKind = 'audio' | 'video'
 export type CallStatus = 'incoming' | 'outgoing' | 'ringing' | 'active' | 'ended'
 
+/** Bir kişinin gerçek zamanlı erişilebilirlik durumu (Tomkay presence). */
+export interface PeerStatus {
+  /** Tomkay sunucusunda kayıtlı kullanıcı. */
+  registered: boolean
+  /** Uygulaması açık ve soket bağlı. */
+  online: boolean
+  /** FCM jetonu var: uygulama kapalıyken bile bildirimle ulaşılabilir. */
+  pushReady: boolean
+  updatedAt: number
+}
+
 export interface AppUser {
   id: string
   email: string
@@ -29,6 +40,10 @@ export interface AppUser {
   banned?: boolean
   /** X25519 ortak anahtarı (E2EE). Özel anahtar cihazda saklanır. */
   publicKey?: string
+  /** Sunucuya kayıtlı bir KAYTOM kullanıcısı. */
+  registered?: boolean
+  /** FCM jetonu var; uygulama kapalıyken bile FCM push ile ulaşılabilir. */
+  pushReady?: boolean
 }
 
 /** Yönetici panelinden yönetilen, tüm istemcilerde uygulanan ayarlar. */

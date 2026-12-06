@@ -148,7 +148,10 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
     }
     if (conversation.isGroup) return t('chat.membersCount', { count: conversation.memberIds.length })
     // Karşı tarafın gizlilik tercihleri (Hiçkimse) çevrimiçi/son görülme bilgisini gizler.
-    if (other?.isOnline && canSeePeer(other.phone, 'online')) return t('status.online')
+    if (other && other.isOnline && canSeePeer(other.phone, 'online')) return t('status.online')
+    // Eğer online değil ama pushReady ise (Arka Plan Aktif) onu göster
+    if (other && other.pushReady && !other.isOnline) return t('status.available')
+    if (other && !other.registered) return t('status.unregistered')
     if (!canSeePeer(other?.phone, 'lastSeen')) return ''
     if (!other?.lastSeen) return t('status.offline')
     const minutes = Math.round((Date.now() - new Date(other.lastSeen).getTime()) / 60_000)

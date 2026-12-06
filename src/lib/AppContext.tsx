@@ -93,6 +93,7 @@ import type {
   Message,
   MessageDraft,
   MessageMeta,
+  PeerStatus,
   ReceiptStatus,
   AppSettings,
   ThemeMode,
@@ -175,6 +176,8 @@ interface AppState {
   typing: TypingEntry[]
   connection: ConnectionState
   activeId: string | null
+  /** Telefon (rakam), Tomkay kimliği veya kullanıcı kimliği ile aranabilen durum haritası. */
+  peerStatus: Record<string, PeerStatus>
 }
 
 export interface AppContextValue extends AppState {
@@ -248,6 +251,7 @@ export interface AppContextValue extends AppState {
   tomkayIdentityId: string
   setTomkayServer: (url: string) => Promise<void>
   tomkaySecurityCodeFor: (phone: string) => Promise<string>
+  getPeerStatus: (target: string) => PeerStatus
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
@@ -265,6 +269,7 @@ const initialState: AppState = {
   typing: [],
   connection: 'connecting',
   activeId: null,
+  peerStatus: {},
 }
 
 function readStored<T extends string>(key: string, fallback: T, allowed: T[]): T {
@@ -1014,7 +1019,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       onPresence: (list) => {
         console.log('[tomkay-debug] Tomkay presence update:', list)
         const mapped = list
-          .map((item) => ({ id: tomkayIdToUserRef.current.get(item.id) ?? '', online: item.online }))
+          .map((item) => ({
+            id: tomkayIdToUserRef.current.get(item.id) ?? '',
+            online: item.online,
+            registered: Boolean(item.registered),
+            pushReady: Boolean(item.pushReady),
+          }))
           .filter((item) => item.id.length > 0)
         if (mapped.length === 0) return
         setState((previous) => {
@@ -1022,13 +1032,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const update = (users: AppUser[]) =>
             users.map((user) => {
               const presence = mapped.find((item) => item.id === user.id)
-              if (!presence || user.isOnline === presence.online) return user
-              changed = true
-              return { ...user, isOnline: presence.online }
+              if (!presence) return user
+              const next: AppUser = {
+                ...user,
+                isOnline: presence.online,
+                registered: presence.registered,
+                pushReady: presence.pushReady,
+              }
+              if (next.registered !== user.registered || next.pushReady !== user.pushReady || next.isOnline !== user.isOnline) changed = true
+              return next
             })
           const users = update(previous.users)
           const directory = update(previous.directory)
-          return changed ? { ...previous, users, directory } : previous
+          const peerStatus = { ...previous.peerStatus }
+          mapped.forEach((item) => {
+            const prev = peerStatus[item.id] ?? { registered: false, online: false, pushReady: false, updatedAt: 0 }
+            const next: PeerStatus = {
+              registered: item.registered !== undefined ? item.registered : prev.registered,
+              online: item.online !== undefined ? item.online : prev.online,
+              pushReady: item.pushReady !== undefined ? item.pushReady : prev.pushReady,
+              updatedAt: Date.now(),
+            }
+            if (JSON.stringify(prev) !== JSON.stringify(next)) changed = true
+            peerStatus[item.id] = next
+          })
+          return changed || Object.keys(peerStatus).length !== Object.keys(previous.peerStatus).length
+            ? { ...previous, users, directory, peerStatus }
+            : previous
         })
       },
     })
@@ -3045,6 +3075,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(CONTACTS_PERMISSION_EVENT, onContactsReady)
   }, [state.me?.id, settings.autoImportContacts, retryContactsImport])
 
+  // Kullanıcı/id/telefon ile PeerStatus çözümü: önce peerStatus map'i,
+  // sonra AppUser'den derlenmiş (registered/pushReady varsa onları dahil et).
+  function getPeerStatus(target: string): PeerStatus {
+    const ps = state.peerStatus[target]
+    if (ps) return ps
+    // Phone numarasına göre lookup: digits'ları normalize et
+    const digits = (value: string) => String(value ?? '').replace(/\D/g, '').replace(/^00/, '')
+    const d = digits(target)
+    // users listesinden eşleştir
+    const user = state.users.find(
+      (u) => (u.phone ? phoneDigits(u.phone).replace(/\D/g, '') === d : '') ||
+            (u.id === target)
+    )
+    if (user) {
+      // user alanlarını PeerStatus'e çevir
+      return {
+        registered: user.registered ?? false,
+        online: user.isOnline ?? false,
+        pushReady: user.pushReady ?? false,
+        updatedAt: 0,
+      }
+    }
+    return { registered: false, online: false, pushReady: false, updatedAt: 0 }
+  }
+
   // Yönetici tarafından belirlenen oturum süresi dolunca otomatik çıkış.
   useEffect(() => {
     const minutes = settings.sessionTimeoutMinutes
@@ -3118,6 +3173,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       tomkayIdentityId,
       setTomkayServer: setTomkayServer,
       tomkaySecurityCodeFor,
+      getPeerStatus,
     }),
     [
       state,

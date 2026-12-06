@@ -367,7 +367,7 @@ function ChatRow({
   onMenu: () => void
 }) {
   const { t } = useTranslation()
-  const { users, me, typing } = useApp()
+  const { users, me, typing, getPeerStatus } = useApp()
   const pressTimer = useRef<number | null>(null)
   const longPressed = useRef(false)
   const startPoint = useRef({ x: 0, y: 0 })
@@ -378,6 +378,7 @@ function ChatRow({
   const title = conversationTitle(conversation, users, me?.id ?? '')
   const other = users.find((user) => user.id === conversation.memberIds.find((id) => id !== me?.id))
   const source = conversation.isGroup ? users.find((user) => user.id === last?.senderId) : other
+  const peerStatus = other ? getPeerStatus(other.phone || other.id) : undefined
   const isTyping = typing.some((entry) => entry.conversationId === conversation.id && entry.userId !== me?.id)
   const showDay = last ? !isSameDay(new Date(last.createdAt), new Date()) : false
 
@@ -435,6 +436,25 @@ function ChatRow({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</span>
+            {conversation.isGroup ? null : (
+              <span className="shrink-0 flex items-center gap-1 text-[10px]">
+                {peerStatus && !peerStatus.registered ? (
+                  <span className="text-[10px] text-muted" title={t('status.unregistered')}>{t('status.unregistered')}</span>
+                ) : peerStatus?.pushReady && !peerStatus.online ? (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full border-[2px] border-cyan-400 bg-transparent shrink-0" title={t('status.available')} />
+                    <span className="text-cyan-500" title={t('status.available')}>{t('status.available')}</span>
+                  </>
+                ) : peerStatus?.online ? (
+                  <>
+                    <span className="h-2 w-2 rounded-full bg-[#22C55E] shrink-0 ring-1 ring-white" title={t('status.online')} />
+                    <span className="text-[#22C55E]" title={t('status.online')}>{t('status.online')}</span>
+                  </>
+                ) : (
+                  <span className="text-[10px] text-muted" title={t('status.offline')}>{t('status.offline')}</span>
+                )}
+              </span>
+            )}
             {favorite && <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />}
             {locked && <Lock className="h-3 w-3 shrink-0 text-muted" />}
             {last && <span className="shrink-0 text-[10px] text-muted md:group-hover:hidden">{formatTime(last.createdAt, lang)}</span>}

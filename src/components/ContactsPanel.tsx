@@ -26,7 +26,7 @@ function contactTitle(contact: Contact): string {
 
 export function ContactsPanel({ open, onClose, embedded = false }: Props) {
   const { t } = useTranslation()
-  const { contacts, addContact, retryContactsImport, contactsPermissionDenied, checkContactsPermission, removeContact, startChatWithContact, setActiveId, isBlocked, toggleBlock } = useApp()
+  const { contacts, addContact, retryContactsImport, contactsPermissionDenied, checkContactsPermission, removeContact, startChatWithContact, setActiveId, isBlocked, toggleBlock, getPeerStatus } = useApp()
   const { startDirectCall } = useCall()
   const { show } = useToast()
   const [query, setQuery] = useState('')
@@ -294,6 +294,7 @@ export function ContactsPanel({ open, onClose, embedded = false }: Props) {
               const blocked = isBlocked(contact.id) || Boolean(contact.userId && isBlocked(contact.userId))
               const target = contact.userId && isBlocked(contact.userId) ? contact.userId : contact.id
               const isSelected = selectedId === contact.id
+              const peerStatus = contact.userId ? getPeerStatus(contact.userId) : { registered: false, online: false, pushReady: false, updatedAt: 0 }
               return (
                 <div key={contact.id} className="flex flex-wrap items-center gap-2 rounded-xl px-2 py-2 transition hover:bg-hoverbg">
                   <Avatar src={contact.avatarUrl} name={title} size="md" />
@@ -306,6 +307,23 @@ export function ContactsPanel({ open, onClose, embedded = false }: Props) {
                   >
                     <span className="block truncate text-sm font-semibold">{title}</span>
                     <span className="block truncate text-xs text-muted">{secondary}</span>
+                    <span className="block flex items-center gap-1 text-[10px] mt-0.5">
+                      {!peerStatus.registered ? (
+                        <span className="text-muted" title={t('status.unregistered')}>{t('status.unregistered')}</span>
+                      ) : peerStatus.pushReady && !peerStatus.online ? (
+                        <>
+                          <span className="h-1.5 w-1.5 rounded-full border-[2px] border-cyan-400 bg-transparent shrink-0" title={t('status.available')} />
+                          <span className="text-cyan-500" title={t('status.available')}>{t('status.available')}</span>
+                        </>
+                      ) : peerStatus.online ? (
+                        <>
+                          <span className="h-2 w-2 rounded-full bg-[#22C55E] shrink-0 ring-1 ring-white" title={t('status.online')} />
+                          <span className="text-[#22C55E]" title={t('status.online')}>{t('status.online')}</span>
+                        </>
+                      ) : (
+                        <span className="text-muted" title={t('status.offline')}>{t('status.offline')}</span>
+                      )}
+                    </span>
                   </button>
                   <span className="rounded-full bg-hoverbg px-2 py-0.5 text-[10px] font-semibold text-muted">
                     {t(`contacts.source${contact.source.charAt(0).toUpperCase()}${contact.source.slice(1)}`)}

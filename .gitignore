@@ -61,3 +61,9 @@ server/tomkay/update-state.json
 *.ipa
 *.exe
 *.msi
+
+# ================================================
+# AR-OBD2 bağımsız projesi — KAYTOM git'inden izole
+# (AR-OBD2 kendi depo düzeninde: github.com/rcvs38/ar-obd2)
+AR-OBD2/
+# ================================================

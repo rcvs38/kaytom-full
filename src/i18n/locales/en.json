@@ -252,6 +252,8 @@
     "typing": "typing...",
     "typingTwo": "are typing...",
     "online": "Online",
+    "available": "Available (Background Active)",
+    "unregistered": "Not Registered",
     "lastSeen": "Last seen {{time}}",
     "lastSeenMinutes": "Last seen {{count}} min ago",
     "lastSeenHours": "Last seen {{count}} h ago",

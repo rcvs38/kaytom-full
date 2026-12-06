@@ -193,7 +193,18 @@ function start(port, dbFile) {
     return [...set].filter(ws => ws.readyState === 1);
   };
   const anyOnline = (id) => aliveSockets(id).length > 0;
-  const notify = (id, on) => { for (const w of watchers.get(id) || []) send(w, { t: 'presence', list: [{ id, online: on }] }); };
+  /** FCM jetonu kayıtlıysa cihaz uygulama kapalıyken bile uyandırılabilir. */
+  const isPushReady = (id) => Boolean(id && db.fcm && db.fcm[id]);
+  const presenceItem = (id) => ({
+    id,
+    online: anyOnline(id),
+    registered: Boolean(db.users && db.users[id]),
+    pushReady: isPushReady(id),
+  });
+  const notify = (id, on) => {
+    const list = [{ ...presenceItem(id), online: Boolean(on) }];
+    for (const w of watchers.get(id) || []) send(w, { t: 'presence', list });
+  };
   const deviceLabel = (ws) => {
     if (!ws) return 'unknown';
     const p = String(ws.platform || '');
@@ -651,6 +662,9 @@ function start(port, dbFile) {
           edPub: u?.edPub,
           xPub: u?.xPub,
           phone: u?.phone,
+          online: anyOnline(lookupId),
+          registered: Boolean(u),
+          pushReady: isPushReady(lookupId),
           originalLookup: m.id !== lookupId ? m.id : undefined,
           r: m.r
         });
@@ -667,7 +681,9 @@ function start(port, dbFile) {
             edPub: u.edPub,
             xPub: u.xPub,
             phone: u.phone,
-            online: online.has(id),
+            online: anyOnline(id),
+            registered: true,
+            pushReady: isPushReady(id),
             ...(original && original !== id ? { originalLookup: original } : {}),
           });
         };
@@ -689,12 +705,15 @@ function start(port, dbFile) {
       if (m.t === 'watch' && Array.isArray(m.ids)) {
         const ids = m.ids.slice(0, 500);
         for (const i of ids) { if (!watchers.has(i)) watchers.set(i, new Set()); watchers.get(i).add(ws); }
-        return send(ws, { t: 'presence', list: ids.map(i => ({ id: i, online: online.has(i) })), r: m.r });
+        return send(ws, { t: 'presence', list: ids.map(presenceItem), r: m.r });
       }
       if (m.t === 'fcm') {
         if (typeof m.token !== 'string' || m.token.length < 20 || m.token.length > 512) return err('bad_request');
         db.fcm[ws.id] = m.token; dirty = true;
         diagRecord('fcm_register', { id: ws.id, token: maskToken(m.token) });
+        // Jeton yeni kaydedildiyse bu kullanıcıyı izleyenlere "ulaşılabilir"
+        // durumunu anında yayınla; çevrimdışı olsa da arka planda uyandırılabilir.
+        notify(ws.id, anyOnline(ws.id));
         return send(ws, { t: 'fcm_registered', r: m.r });
       }
       if (m.t === 'phone-register') {
