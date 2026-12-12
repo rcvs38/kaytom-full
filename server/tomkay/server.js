@@ -358,6 +358,8 @@ function start(port, dbFile) {
         // Sistem & çoklu cihaz özeti (okuma — anahtar ister).
         if (method === 'GET' && path === '/api/admin/summary') {
           if (!authed(true)) return;
+          // adminKey kaynağını belirle: db > env > default
+          const adminKeySource = db.adminKey ? 'database' : (process.env.ADMIN_KEY ? 'env' : 'default');
           return reply(200, {
             ok: true,
             version: RELAY_VERSION,
@@ -375,6 +377,7 @@ function start(port, dbFile) {
             ownerPhone: ownerPhone(),
             memoryMb: Math.round((process.memoryUsage?.()?.heapUsed || 0) / 1024 / 1024),
             now: new Date().toISOString(),
+            adminKeySource,
           });
         }
 

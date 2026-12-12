@@ -544,6 +544,25 @@ export function AdminPanel({ open, onClose }: Props) {
             Panel icinden mevcut sifreyi girip yeni Yonetici sifresi (PIN) belirleyin. Degisiklik sunucuda KALICI olarak
             kaydedilir; ardindan yeni PIN ile giris yapin. Varsayilan PIN: <code className="rounded bg-hoverbg px-1">kaytom-admin-2026</code>
           </p>
+          {summary?.adminKeySource && (
+            <p className="mb-3 text-xs leading-5 text-brand flex items-center gap-1.5">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              <span>Aktif yönetici anahtarı kaynağı: </span>
+              <code className="rounded bg-brand/10 px-1.5 py-0.5 font-mono">
+                {summary.adminKeySource === 'env'
+                  ? 'ADMIN_KEY env (deploy/restart sonrası kalıcı, UI\'dan değiştirilemez)'
+                  : summary.adminKeySource === 'database'
+                    ? 'Veritabanı (çalışma anında değişir, Render ücretsiz planda /data deploy\'da sıfırlanır)'
+                    : 'Varsayılan (geçici — hemen değiştirilmeli)'}
+              </code>
+            </p>
+          )}
+          <p className="mb-3 text-[11px] leading-5 text-amber-500">
+            <strong>PIN unutulduysa:</strong> Sunucuda <code>ADMIN_KEY</code> env varsa o önceliklidir; UI'dan değiştirme
+            <code>db.adminKey</code> yazar ama env ezebilir. Env YOKSA: <code>/api/admin/change-pin</code> ile DB anahtarı
+            kalıcı değişir (Render /data sıfırlanana kadar). Tam sıfırlama için: Render dashboard → Environment →
+            <code>ADMIN_KEY</code> sil/boş bırak → redeploy → varsayılan <code>kaytom-admin-2026</code> ile girip UI'dan yeni PIN ata.
+          </p>
           <Input label="Mevcut Sifre (Pin)" type="password" value={currentPin} onChange={setCurrentPin} />
           <Input label="Yeni Sifre (min 6 karakter)" type="password" value={newPin} onChange={setNewPin} />
           <Input label="Yeni Sifre (tekrar)" type="password" value={confirmPin} onChange={setConfirmPin} />

@@ -40,6 +40,7 @@ export interface SystemSummary {
   ownerPhone: string
   memoryMb: number
   now: string
+  adminKeySource?: 'database' | 'env' | 'default'
 }
 
 function readPin(): string {

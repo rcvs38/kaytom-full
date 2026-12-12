@@ -2607,8 +2607,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (error) throw error
       }
     }
+    // Hem ID hem de identity (telefon/e-posta) bazlı birleştirme yap.
+    // Bu, aynı kişinin farklı ID ile tekrar eklenmesini engeller.
     const mergedById = new Map(updated.map((contact) => [contact.id, contact]))
-    patch({ contacts: [...fresh, ...current.map((contact) => mergedById.get(contact.id) ?? contact)] })
+    const mergedByIdentity = new Map(updated.map((contact) => [contactIdentity(contact), contact]))
+    const nextContacts = current.map((contact) => {
+      const byId = mergedById.get(contact.id)
+      if (byId) return byId
+      const byIdentity = mergedByIdentity.get(contactIdentity(contact))
+      return byIdentity ?? contact
+    })
+    // fresh contacts'leri de ekle (duplicate identity kontrolü zaten yukarıda yapıldı)
+    patch({ contacts: [...fresh, ...nextContacts] })
     if (backendKind === 'local') await refresh()
     return fresh.length + updated.length
   }, [patch, refresh])

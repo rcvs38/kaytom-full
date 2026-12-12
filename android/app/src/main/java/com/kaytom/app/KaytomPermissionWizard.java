@@ -88,6 +88,16 @@ public class KaytomPermissionWizard {
                 && !needsOverlay(activity);
     }
 
+    /** Package-private: sihirbaz şu anda bir dialog gösteriyor mu? (MainActivity fallback'i için). */
+    boolean isShowing() {
+        return dialogShowing;
+    }
+
+    /** Package-private: sihirbaz tüm kritik izinleri tamamladı mı? (fallback tetiklenmesin diye). */
+    boolean isComplete() {
+        return allCriticalGranted();
+    }
+
     private enum Step { NOTIFICATION, BATTERY, FULL_SCREEN, OVERLAY }
 
     /** MainActivity.onResume'den çağrılır; açık diyalog yoksa sıradaki eksik izni sorar. */

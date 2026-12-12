@@ -175,30 +175,48 @@ export async function importDeviceContacts(defaultDialCode = '', requestPermissi
   }
   const now = new Date().toISOString()
 
-  return (result.contacts ?? [])
-    .map((item) => {
-      // Telefon numaralarını E.164 biçimine çevir; ulusal kayıtlar cihazın alan kodunu alır.
-      const phone = normalizePhone(item.phones?.find((entry) => entry.number)?.number?.trim() ?? '', defaultDialCode)
-      const email = normalizeEmail(item.emails?.find((entry) => entry.address)?.address?.trim() ?? '')
-      // Farklı Android/iOS sürümleri ismi farklı alanlarda döndürür; boş satır bırakılmaz.
-      const name = contactDisplayName(item, phone, email)
-      const base64 = item.image?.base64String
-      const avatarUrl = base64
-        ? base64.startsWith('data:')
-          ? base64
-          : `data:image/jpeg;base64,${base64}`
-        : avatarDataUrl(name, item.contactId)
-      return {
-        id: uid('contact'),
-        name,
-        phone,
-        email,
-        avatarUrl,
-        source: 'device' as const,
-        createdAt: now,
-      }
-    })
-    .filter((contact) => Boolean(contact.phone || contact.email || contact.name))
+  // Cihaz rehberinden gelen kayıtları E.164 telefon / küçük harf e-posta ile birleştir.
+  // Aynı telefon/e-posta birden fazla kayıtta varsa (ör. SIM + Google hesabı) tek kayıta indir.
+  const seenPhone = new Set<string>()
+  const seenEmail = new Set<string>()
+  const merged: Contact[] = []
+
+  for (const item of result.contacts ?? []) {
+    const phone = normalizePhone(item.phones?.find((entry) => entry.number)?.number?.trim() ?? '', defaultDialCode)
+    const email = normalizeEmail(item.emails?.find((entry) => entry.address)?.address?.trim() ?? '')
+    const name = contactDisplayName(item, phone, email)
+
+    // Birincil anahtar: telefon (E.164), yoksa e-posta, yoksa isim
+    const key = phone || email || name.toLocaleLowerCase()
+    if (!key) continue
+
+    // Zaten bu telefon/e-posta ile kayıt varsa atla
+    if (phone && seenPhone.has(phone)) continue
+    if (email && seenEmail.has(email)) continue
+
+    const base64 = item.image?.base64String
+    const avatarUrl = base64
+      ? base64.startsWith('data:')
+        ? base64
+        : `data:image/jpeg;base64,${base64}`
+      : avatarDataUrl(name, item.contactId)
+
+    const contact: Contact = {
+      id: uid('contact'),
+      name,
+      phone,
+      email,
+      avatarUrl,
+      source: 'device' as const,
+      createdAt: now,
+    }
+
+    if (phone) seenPhone.add(phone)
+    if (email) seenEmail.add(email)
+    merged.push(contact)
+  }
+
+  return merged.filter((contact) => Boolean(contact.phone || contact.email || contact.name))
 }
 
 export async function createDeviceContact(contact: Pick<Contact, 'name' | 'phone' | 'email'>): Promise<void> {

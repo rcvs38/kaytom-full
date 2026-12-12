@@ -104,6 +104,10 @@ button {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 .bg-brand-gradient {
   background: linear-gradient(135deg, #22c55e 0%, #16a34a 55%, #15803d 100%);
 }

@@ -20,6 +20,10 @@ import android.net.Uri;
 import android.media.AudioAttributes;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.provider.Settings;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -44,6 +48,8 @@ public class MainActivity extends BridgeActivity {
     // İlk açılış izin sihirbazı: kilit ekranında arama gelmesini engelleyen
     // kritik sistem/pil izinlerini sırayla sorar ve ilgili sistem ekranını açar.
     private KaytomPermissionWizard permissionWizard;
+    /** Fallback dialog Runnable referansı — onDestroy'da iptal edilebilmesi için. */
+    private Runnable fullscreenFallbackRunnable;
 
     private final ActivityResultLauncher<String[]> captureLauncher = registerForActivityResult(
             new ActivityResultContracts.RequestMultiplePermissions(),
@@ -295,10 +301,82 @@ public class MainActivity extends BridgeActivity {
         getWindow().getDecorView().postDelayed(() -> {
             if (!isFinishing() && !isDestroyed()) permissionWizard.onActivityResumed();
         }, 700);
+
+        // Fallback: Android 14+ (API 34) FULL_SCREEN_INTENT izni için kalıcı tek seferlik kontrol.
+        // Sihirbaz (KaytomPermissionWizard) bu izni zaten 3. adımda sorar; ancak kullanıcı
+        // sihirbazı atladıysa veya "Şimdi Değil" dediyse, bu yedek kontrole düşer.
+        // SharedPreferences ile uygulama ömrü boyunca sadece bir kez gösterilir.
+        fullscreenFallbackRunnable = () -> {
+            if (!isFinishing() && !isDestroyed()) checkFullScreenIntentFallback();
+        };
+        getWindow().getDecorView().postDelayed(fullscreenFallbackRunnable, 1200);
+    }
+
+    /**
+     * Android 14+ (API 34) için USE_FULL_SCREEN_INTENT izni kalıcı fallback kontrolü.
+     * - Sadece API 34+ cihazlarda çalışır.
+     * - NotificationManager.canUseFullScreenIntent() false ise ve daha önce gösterilmemişse dialog açar.
+     * - KaytomPermissionWizard bu izni zaten 3. adımda sorar; bu fonksiyon sihirbaz bittikten/atlandıktan
+     *   sonra yedek olarak devreye girer (dialog çakışmasını önlemek için 1.2 sn gecikme).
+     * - SharedPreferences (kaytom_permission_wizard / fullscreen_fallback_shown) ile bir kez gösterilir.
+     * - Flag dialog.show() HEMEN ÖNCESINE yazılır (geri tuşunda tekrar açılmasın).
+     */
+    private void checkFullScreenIntentFallback() {
+        if (Build.VERSION.SDK_INT < 34) return; // Sadece Android 14+
+
+        // Sihirbaz hala bir dialog gösteriyorsa bekle;
+        // onActivityResumed tekrar çağrılacak ve fallback tekrar tetiklenecek.
+        if (permissionWizard != null && permissionWizard.isShowing()) {
+            return;
+        }
+
+        SharedPreferences prefs = getSharedPreferences("kaytom_permission_wizard", MODE_PRIVATE);
+        if (prefs.getBoolean("fullscreen_fallback_shown", false)) return;
+
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm == null || nm.canUseFullScreenIntent()) return; // İzin zaten verilmiş
+
+        // Flag'i dialog gösterildikten ÖNCE yaz (geri tuşunda tekrar açılmasın).
+        prefs.edit().putBoolean("fullscreen_fallback_shown", true).apply();
+
+        // Dialog göster
+        new AlertDialog.Builder(this, R.style.AppTheme_WizardDialog)
+                .setTitle("Tam Ekran Bildirim İzni")
+                .setMessage("Kilit ekranında arama ekranının tam ekran açılabilmesi için KAYTOM'un tam ekran bildirim kullanmasına izin verin. "
+                        + "Açılan ayar sayfasında 'İzin Ver' / 'Allow' seçeneğini işaretleyin.")
+                .setCancelable(false)
+                .setPositiveButton("Aç", (dialog, which) -> {
+                    try {
+                        Intent fs = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+                        fs.setData(Uri.parse("package:" + getPackageName()));
+                        startActivity(fs);
+                    } catch (ActivityNotFoundException e) {
+                        // Bazı cihazlarda ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT desteklenmeyebilir;
+                        // uygulama detay ayarlarına düş.
+                        try {
+                            Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                            fallback.setData(Uri.parse("package:" + getPackageName()));
+                            startActivity(fallback);
+                        } catch (Exception ex) {
+                            Log.w(TAG, "Full-screen intent ayar sayfası açılamadı (fallback de başarısız)", ex);
+                        }
+                    } catch (Exception e) {
+                        Log.w(TAG, "Full-screen intent ayar sayfası açılamadı", e);
+                    }
+                })
+                .setNegativeButton("Şimdi Değil", (dialog, which) -> {
+                    // Flag zaten yazıldı; bir şey yapmaya gerek yok.
+                })
+                .show();
     }
 
     @Override
     public void onDestroy() {
+        // Pending fallback callback'i iptal et (Activity yok edilirken dialog açılmasın).
+        if (fullscreenFallbackRunnable != null) {
+            getWindow().getDecorView().removeCallbacks(fullscreenFallbackRunnable);
+            fullscreenFallbackRunnable = null;
+        }
         if (permissionWizard != null) permissionWizard.dismissDialog();
         // Uygulama tamamen kapatılıyorsa (son uygulamalardan kaydırma dahil)
         // bildirimleri ve arka plan servisini temizle.
