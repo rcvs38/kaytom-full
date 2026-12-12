@@ -162,7 +162,7 @@ export function CallOverlay() {
     const isSelf = participant.id === selfId
     const stream = isSelf ? (screenStream ?? localStream) : remoteStreams[participant.id]
     const sharing = Boolean(participant.screenSharing) || (isSelf && screenSharing)
-    const hasVideo = (call.kind === 'video' || sharing) && Boolean(stream?.getVideoTracks().length)
+    const hasVideo = (call.kind === 'video' || sharing) && Boolean(stream?.getVideoTracks?.().length)
     const connected = participant.connection === 'connected'
     return (
       <div
@@ -240,6 +240,18 @@ export function CallOverlay() {
         {call.isGroup && (
           <span className="rounded-full bg-white/10 px-2.5 py-1 text-[11px]">{call.participants.length} {t('common.members')}</span>
         )}
+        {!incoming && call.status === 'active' && (
+          <button
+            type="button"
+            onClick={() => setAddOpen(true)}
+            className="flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-medium text-white transition"
+            aria-label={t('call.addParticipant')}
+            title={t('call.addParticipant')}
+          >
+            <UserPlus className="h-4 w-4" />
+            <span>Ekle</span>
+          </button>
+        )}
       </header>
 
       {incoming ? (
@@ -294,7 +306,7 @@ export function CallOverlay() {
         </div>
       ) : (
         <>
-          <div className={cn('grid flex-1 gap-3 overflow-y-auto p-3 sm:p-5', call.participants.length > 2 ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2')}>
+          <div className={cn('grid flex-1 gap-3 overflow-y-auto p-3 sm:p-5', call.participants.length > 2 ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2', call.isGroup && call.participants.length >= 4 ? 'pb-20' : '')}>
             {call.participants.map(renderTile)}
           </div>
           {Object.keys(remoteStreams).map((id) => (
@@ -316,99 +328,128 @@ export function CallOverlay() {
             </div>
           )}
           <footer className="safe-bottom flex flex-col items-center gap-2 border-t border-white/10 bg-[#0B4D5E]/60 px-4 py-3 pb-safe">
-            {/* Tek kompakt kontrol dock'u - yuvarlatılmış dikdörtgen */}
-            <div className="w-full max-w-[520px] flex items-center justify-center">
-              <div className="flex items-center gap-1.5 rounded-2xl bg-white/5 border border-white/10 px-3 py-2.5 shadow-xl backdrop-blur-sm">
-                {/* Sol grup: Bluetooth, Ekle, Kamera Çevir (video) */}
-                <div className="flex items-center gap-1">
-                  <CallControlBtn
-                    icon={<Bluetooth className="h-5 w-5" />}
-                    label={t('call.bluetooth')}
-                    active={audioDeviceId >= 0 || btOpen}
-                    onClick={() => setBtOpen(true)}
-                    ariaLabel={t('call.bluetooth')}
-                  />
-                  {call.status === 'active' && (
-                    <CallControlBtn
-                      icon={<UserPlus className="h-5 w-5" />}
-                      label={t('call.addParticipant')}
-                      onClick={() => setAddOpen(true)}
-                      ariaLabel={t('call.addParticipant')}
-                    />
-                  )}
-                  <CallControlBtn
-                    icon={<Camera className="h-5 w-5" />}
-                    label={t('call.flipCamera')}
-                    disabled={call.kind !== 'video' || !videoEnabled}
-                    onClick={flipCamera}
-                    ariaLabel={t('call.flipCamera')}
-                  />
+            {/* Gelen arama: Kabul / Reddet — her zaman görünür, sabit konum */}
+            {incoming && (
+              <div className="w-full max-w-[520px] flex items-center justify-center">
+                <div className="flex items-center gap-4 rounded-2xl bg-white/5 border border-white/10 px-6 py-4 shadow-xl backdrop-blur-sm">
+                  <button
+                    type="button"
+                    onClick={() => void acceptCall()}
+                    className="flex flex-col items-center gap-1.5 text-white transition hover:text-white"
+                    aria-label={t('call.accept')}
+                    title={t('call.accept')}
+                  >
+                    <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[#22C55E] shadow-lg">
+                      {call.kind === 'video' ? <Video className="h-7 w-7" /> : <Mic className="h-7 w-7" />}
+                    </span>
+                    <span className="text-[10px] font-medium">{t('call.accept')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void declineCall()}
+                    className="flex flex-col items-center gap-1.5 text-white transition hover:text-white"
+                    aria-label={t('call.decline')}
+                    title={t('call.decline')}
+                  >
+                    <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[#EF4444] shadow-lg">
+                      <PhoneOff className="h-7 w-7" />
+                    </span>
+                    <span className="text-[10px] font-medium">{t('call.decline')}</span>
+                  </button>
                 </div>
-
-                <div className="w-px h-8 bg-white/10 mx-1" aria-hidden="true" />
-
-                {/* Orta grup: Mikrofon, Video, Duraklat - Ana kontroller */}
-                <div className="flex items-center gap-1">
-                  <CallControlBtn
-                    icon={muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-                    label={muted ? t('call.unmute') : t('call.mute')}
-                    active={muted}
-                    onClick={toggleMute}
-                    ariaLabel={t('call.mute')}
-                  />
-                  <CallControlBtn
-                    icon={videoEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
-                    label={videoEnabled ? t('call.videoOff') : t('call.videoOn')}
-                    active={!videoEnabled}
-                    disabled={call.kind !== 'video'}
-                    onClick={toggleVideo}
-                    ariaLabel={t('call.camera')}
-                  />
-                  <CallControlBtn
-                    icon={held ? <Play className="h-5 w-5" /> : <Pause className="h-5 w-5" />}
-                    label={held ? t('call.resume') : t('call.hold')}
-                    active={held}
-                    onClick={toggleHold}
-                    ariaLabel={t('call.hold')}
-                  />
-                </div>
-
-                <div className="w-px h-8 bg-white/10 mx-1" aria-hidden="true" />
-
-                {/* Sağ grup: Hoparlör, Ekran Paylaş, Bitir (her zaman görünür) */}
-                <div className="flex items-center gap-1">
-                  <CallControlBtn
-                    icon={speakerEnabled ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
-                    label={t('call.speaker')}
-                    active={speakerEnabled}
-                    onClick={toggleSpeaker}
-                    ariaLabel={t('call.speaker')}
-                  />
-                  <CallControlBtn
-                    icon={screenSharing ? <ScreenShareOff className="h-5 w-5" /> : <ScreenShare className="h-5 w-5" />}
-                    label={screenSharing ? t('kx.call.stopShare') : t('kx.call.shareScreen')}
-                    active={screenSharing}
-                    onClick={() => (screenSharing ? stopScreenShare() : void startScreenShare())}
-                    ariaLabel={screenSharing ? t('kx.call.stopShare') : t('kx.call.shareScreen')}
-                  />
-                  <CallControlBtn
-                    icon={<PhoneOff className="h-5 w-5" />}
-                    label={t('call.end')}
-                    variant="danger"
-                    onClick={() => void endCall()}
-                    ariaLabel={t('call.end')}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* "Bağlanıyor..." metni - dock'un üstünde, kırpılmaz */}
-            {call.status === 'connecting' && (
-              <div className="mt-1 flex items-center justify-center gap-1.5 text-xs text-white/70">
-                <span className="flex h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-brand" />
-                <span className="truncate max-w-[280px]">{t('call.connecting')}</span>
               </div>
             )}
+
+            {/* Aktif / Giden arama: 2 satır × 4 sütun kompakt ızgara */}
+            {!incoming && (
+              <div className="w-full max-w-[520px] flex items-center justify-center">
+                <div className="w-full rounded-2xl bg-white/5 border border-white/10 p-3 shadow-xl backdrop-blur-sm">
+                  {/* Satır 1: Bluetooth, Çevir (video), Hoparlör, Paylaş */}
+                  <div className="grid grid-cols-4 gap-2 mb-2">
+                    <CallControlBtn
+                      icon={<Bluetooth className="h-5 w-5" />}
+                      label="Bluetooth"
+                      active={audioDeviceId >= 0 || btOpen}
+                      onClick={() => setBtOpen(true)}
+                      ariaLabel={t('call.bluetooth')}
+                      title={t('call.bluetooth')}
+                    />
+                    {call.kind === 'video' && (
+                      <CallControlBtn
+                        icon={<Camera className="h-5 w-5" />}
+                        label="Çevir"
+                        disabled={!videoEnabled}
+                        onClick={flipCamera}
+                        ariaLabel={t('call.flipCamera')}
+                        title={t('call.flipCamera')}
+                      />
+                    )}
+                    {call.kind !== 'video' && <div aria-hidden="true" />} {/* boşluk koru */}
+                    <CallControlBtn
+                      icon={speakerEnabled ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
+                      label="Hoparlör"
+                      active={speakerEnabled}
+                      onClick={toggleSpeaker}
+                      ariaLabel={t('call.speaker')}
+                      title={t('call.speaker')}
+                    />
+                    <CallControlBtn
+                      icon={screenSharing ? <ScreenShareOff className="h-5 w-5" /> : <ScreenShare className="h-5 w-5" />}
+                      label={screenSharing ? 'Paylaşımı Durdur' : 'Ekran Paylaş'}
+                      active={screenSharing}
+                      onClick={() => (screenSharing ? stopScreenShare() : void startScreenShare())}
+                      ariaLabel={screenSharing ? t('kx.call.stopShare') : t('kx.call.shareScreen')}
+                      title={screenSharing ? t('kx.call.stopShare') : t('kx.call.shareScreen')}
+                    />
+                  </div>
+
+                  {/* Satır 2: Mikrofon, Kamera (video), Duraklat, Bitir (kırmızı, sabit sağ) */}
+                  <div className="grid grid-cols-4 gap-2">
+                    <CallControlBtn
+                      icon={muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                      label={muted ? 'Mikrofon Aç' : 'Mikrofon Kapat'}
+                      active={muted}
+                      onClick={toggleMute}
+                      ariaLabel={t('call.mute')}
+                      title={muted ? t('call.unmute') : t('call.mute')}
+                    />
+                    {call.kind === 'video' ? (
+                      <CallControlBtn
+                        icon={videoEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
+                        label={videoEnabled ? 'Kamera Kapat' : 'Kamera Aç'}
+                        active={!videoEnabled}
+                        onClick={toggleVideo}
+                        ariaLabel={t('call.camera')}
+                        title={videoEnabled ? t('call.videoOff') : t('call.videoOn')}
+                      />
+                    ) : (
+                      <>
+                        <div aria-hidden="true" />
+                        {/* boşluk koru */}
+                      </>
+                    )}
+                    <CallControlBtn
+                      icon={held ? <Play className="h-5 w-5" /> : <Pause className="h-5 w-5" />}
+                      label={held ? 'Devam Et' : 'Duraklat'}
+                      active={held}
+                      onClick={toggleHold}
+                      ariaLabel={t('call.hold')}
+                      title={held ? t('call.resume') : t('call.hold')}
+                    />
+                    <CallControlBtn
+                      icon={<PhoneOff className="h-5 w-5" />}
+                      label="Bitir"
+                      variant="danger"
+                      onClick={() => void endCall()}
+                      ariaLabel={t('call.end')}
+                      title={t('call.end')}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* "Bağlanıyor..." kart içinde zaten var; ikinci satır kaldırıldı */}
           </footer>
 
           {addOpen && (
@@ -591,9 +632,10 @@ interface CallControlBtnProps {
   variant?: 'default' | 'danger'
   onClick: () => void
   ariaLabel: string
+  title?: string
 }
 
-function CallControlBtn({ icon, label, active, disabled, variant = 'default', onClick, ariaLabel }: CallControlBtnProps) {
+function CallControlBtn({ icon, label, active, disabled, variant = 'default', onClick, ariaLabel, title }: CallControlBtnProps) {
   const baseBg = variant === 'danger' ? 'bg-[#EF4444] hover:bg-[#DC2626]' : 'bg-white/10 hover:bg-white/20'
   const activeBg = variant === 'danger' ? 'bg-[#EF4444]' : 'bg-brand'
   return (
@@ -606,12 +648,12 @@ function CallControlBtn({ icon, label, active, disabled, variant = 'default', on
         active ? activeBg : baseBg
       )}
       aria-label={ariaLabel}
-      title={label}
+      title={title ?? label}
     >
       <span className="flex h-10 w-10 items-center justify-center rounded-full">
         {icon}
       </span>
-      <span className="text-[9px] text-white/80 leading-none truncate max-w-[48px]">{label}</span>
+      <span className="text-[9px] text-white/80 leading-none truncate max-w-[72px]">{label}</span>
     </button>
   )
 }
