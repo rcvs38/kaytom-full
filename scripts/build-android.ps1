@@ -18,7 +18,7 @@ if (Test-Path $wrapperProps) {
 $cordovaVars = 'android\capacitor-cordova-android-plugins\cordova.variables.gradle'
 $variablesGradle = 'android\variables.gradle'
 if (-not (Test-Path $cordovaVars)) {
-  Write-Host 'cordova.variables.gradle eksik, üretiliyor...'
+  Write-Host 'cordova.variables.gradle eksik, Ã¼retiliyor...'
   $minSdk = 22
   if (Test-Path $variablesGradle) {
     $content = Get-Content $variablesGradle -Raw
@@ -43,9 +43,9 @@ ext {
 # ---- local.properties emniyeti ----
 $localProps = 'android\local.properties'
 if (-not (Test-Path $localProps)) {
-  Write-Host 'local.properties eksik, üretiliyor...'
-  $sdkDir = $env:ANDROID_HOME ?? $env:ANDROID_SDK_ROOT ?? 'C:/Android/sdk'
-  # İleri eğik çizgi (forward slash) kullan
+  Write-Host 'local.properties eksik, Ã¼retiliyor...'
+  $sdkDir = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { 'C:/Android/sdk' }
+  # Ä°leri eÄŸik Ã§izgi (forward slash) kullan
   $sdkDir = $sdkDir.Replace('\', '/')
   $propsContent = "sdk.dir=$sdkDir`n"
   [System.IO.File]::WriteAllText($localProps, $propsContent, [System.Text.Encoding]::UTF8)
@@ -79,7 +79,7 @@ try {
 $apk = Get-ChildItem -Path 'android\app\build\outputs\apk\debug' -Filter '*.apk' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if ($apk) {
   New-Item -ItemType Directory -Force -Path 'release' | Out-Null
-  # Tarihli yedek + kalıcı "KAYTOM-GUNCEL.apk" (OTA/GitHub yayınları bu adı kullanır).
+  # Tarihli yedek + kalÄ±cÄ± "KAYTOM-GUNCEL.apk" (OTA/GitHub yayÄ±nlarÄ± bu adÄ± kullanÄ±r).
   $dated = Join-Path (Get-Location) ('release\KAYTOM-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.apk')
   $guncel = Join-Path (Get-Location) 'release\KAYTOM-GUNCEL.apk'
   Copy-Item $apk.FullName $dated -Force
