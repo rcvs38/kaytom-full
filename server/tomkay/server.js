@@ -795,6 +795,19 @@ function start(port, dbFile) {
           if (receiverPhone && db.banned[normalizePhoneNumber(receiverPhone)]) return err('banned');
         }
 
+        // Eski userId sorunu: receiverId (eski userId) bulunamazsa, hint.receiverPhone ile çözmeyi dene.
+        if (!db.users[receiverId]) {
+          const hintIn = (m.hint && typeof m.hint === 'object') ? m.hint : {};
+          const hintPhone = hintIn.receiverPhone;
+          if (hintPhone) {
+            const resolvedByHint = findUserIdByPhone(hintPhone);
+            if (resolvedByHint && db.users[resolvedByHint]) {
+              console.log('[tomkay] Resolved receiver via hint.receiverPhone: ' + hintPhone + ' -> ' + resolvedByHint);
+              receiverId = resolvedByHint;
+            }
+          }
+        }
+
         if (!db.users[receiverId]) return err('no_user');
         if (!m.env || JSON.stringify(m.env).length > MAX_ENV) return err('too_large');
 
@@ -927,6 +940,22 @@ function start(port, dbFile) {
           }
           const receiverPhone = db.phones[receiverId] || db.users[receiverId]?.phone;
           if (receiverPhone && db.banned[normalizePhoneNumber(receiverPhone)]) return err('banned');
+        }
+
+        // Eski userId sorunu: receiverId (eski userId) bulunamazsa, hint.receiverPhone ile çözmeyi dene.
+        if (!db.users[receiverId]) {
+          const hintIn = (m.hint && typeof m.hint === 'object') ? m.hint : {};
+          const hintPhone = hintIn.receiverPhone;
+          if (hintPhone) {
+            const resolvedByHint = findUserIdByPhone(hintPhone);
+            if (resolvedByHint && db.users[resolvedByHint]) {
+              console.log('[tomkay] Call resolved receiver via hint.receiverPhone: ' + hintPhone + ' -> ' + resolvedByHint);
+              receiverId = resolvedByHint;
+              // Ban kontrolü tekrar yap.
+              const receiverPhone = db.phones[receiverId] || db.users[receiverId]?.phone;
+              if (receiverPhone && db.banned[normalizePhoneNumber(receiverPhone)]) return err('banned');
+            }
+          }
         }
 
         if (!db.users[receiverId]) return err('no_user');

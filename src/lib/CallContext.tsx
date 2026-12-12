@@ -266,7 +266,7 @@ function adaptBitrateToNetwork(peer: RTCPeerConnection, availableBps: number): v
 }
 
 export function CallProvider({ children }: { children: ReactNode }) {
-  const { me, users, contacts, mode, settings, conversations, soundEnabled, isBlocked } = useApp()
+  const { me, users, contacts, mode, settings, conversations, soundEnabled, isBlocked, updateContactUserId } = useApp()
   const [call, setCallState] = useState<ActiveCall | null>(null)
   const [muted, setMuted] = useState(false)
   const [videoEnabled, setVideoEnabled] = useState(true)
@@ -292,6 +292,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const contactsRef = useRef(contacts)
   const settingsRef = useRef(settings)
   const soundRef = useRef(soundEnabled)
+  const updateContactUserIdRef = useRef(updateContactUserId)
   const heldRef = useRef(false)
   const cameraFacingRef = useRef<'user' | 'environment'>('user')
   const localStreamRef = useRef<MediaStream | null>(null)
@@ -323,6 +324,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   contactsRef.current = contacts
   settingsRef.current = settings
   soundRef.current = soundEnabled
+  updateContactUserIdRef.current = updateContactUserId
 
   const setCall = useCallback((next: ActiveCall | null) => {
     callRef.current = next
@@ -424,6 +426,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
             callId: rowData.payload.callId,
             callKind: rowData.payload.kind === 'video' ? ('video' as const) : ('audio' as const),
             fromName: meRef.current?.displayName,
+            // Alıcının telefon numarasını hint olarak ekle: sunucu receiverId (eski userId)
+            // bulamazsa bu telefonla güncel kullanıcıyı çözebilir.
+            receiverPhone: phone,
           }
         : undefined
     void (async () => {
@@ -1604,6 +1609,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
       // Her sinyal gönderenin numarasını taşır; yanıt hedefi buradan öğrenilir.
       const signalPhone = canonicalPeerPhone(payload.phone ?? '', getOwnPhone() || currentUser.phone || '')
       if (signalPhone) phoneByPeerRef.current.set(row.sender_id, signalPhone)
+      // Eski userId sorunu: sunucu tarafından çözülen güncel Tomkay ID'sini kişinin userId'si olarak kaydet.
+      if (signalPhone && row.sender_id) {
+        void updateContactUserIdRef.current?.(signalPhone, row.sender_id)
+      }
 
       if (row.kind === 'invite') {
         recordDiagnostic('system', {
@@ -1714,6 +1723,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       if (row.kind === 'ringing') {
         if (current.status !== 'outgoing') return
+        // Eski userId sorunu: çalınan yanıtı (ringing) gönderen tarafın güncel Tomkay ID'sini kaydet.
+        const peerPhone = phoneByPeerRef.current.get(row.sender_id)
+        if (peerPhone && row.sender_id) {
+          void updateContactUserIdRef.current?.(peerPhone, row.sender_id)
+        }
         pendingInvitesRef.current.delete(payload.callId)
         ringingSinceRef.current.set(payload.callId, Date.now())
         setCall({

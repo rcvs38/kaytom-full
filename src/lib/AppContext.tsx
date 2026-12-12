@@ -223,6 +223,7 @@ export interface AppContextValue extends AppState {
   toggleMute: (conversationId: string) => Promise<void>
   searchUsers: (query: string) => Promise<AppUser[]>
   addContact: (input: Pick<Contact, 'name' | 'phone' | 'email'> & { avatarUrl?: string; source?: Contact['source'] }) => Promise<Contact>
+  updateContactUserId: (phone: string, newUserId: string) => Promise<Contact | undefined>
   importDeviceContacts: (defaultDialCode?: string, requestPermission?: boolean) => Promise<number>
   removeContact: (contactId: string) => Promise<void>
   /** Sohbet satırı uzun basma menüsü: yalnızca mesaj geçmişini siler. */
@@ -2473,6 +2474,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  /** Kişinin userId'sini telefon numarasına göre günceller (eski ID yenilenince). */
+  const updateContactUserId = useCallback(
+    async (phone: string, newUserId: string) => {
+      const me = stateRef.current.me
+      if (!me || !newUserId) return
+      const normalizedPhone = toE164(phone, dialCodeFromPhone(me.phone || getOwnPhone()))
+      const digitsOnly = phoneDigits(normalizedPhone)
+      if (digitsOnly.length < 7) return
+      const contact = stateRef.current.contacts.find((c) => phoneDigits(c.phone).endsWith(digitsOnly) || phoneDigits(c.phone) === digitsOnly)
+      if (!contact || contact.userId === newUserId) return
+      const merged: Contact = { ...contact, userId: newUserId }
+      if (supabase) {
+        const { error } = await supabase
+          .from('contacts')
+          .update({ user_ref: newUserId })
+          .eq('id', contact.id)
+          .eq('user_id', me.id)
+        if (error) throw error
+      }
+      patch({ contacts: stateRef.current.contacts.map((c) => (c.id === contact.id ? merged : c)) })
+      if (backendKind === 'local') await refresh()
+      return merged
+    },
+    [patch, refresh],
+  )
+
   const addContact = useCallback(
     async (input: Pick<Contact, 'name' | 'phone' | 'email'> & { avatarUrl?: string; source?: Contact['source'] }) => {
       const me = stateRef.current.me
@@ -3160,6 +3187,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleMute,
       searchUsers,
       addContact,
+      updateContactUserId,
       importDeviceContacts,
       contactsPermissionDenied,
       retryContactsImport,
