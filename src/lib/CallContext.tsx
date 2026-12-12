@@ -1570,17 +1570,146 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [muted, sendSignal, setCall])
 
   /** Ön/arka kamera çevirme (görüntülü aramada). */
-  const flipCamera = useCallback(() => {
-    const track = localStreamRef.current?.getVideoTracks()[0]
-    if (!track) return
-    const next = cameraFacingRef.current === 'user' ? 'environment' : 'user'
-    cameraFacingRef.current = next
+  const flipCamera = useCallback(async () => {
+    const currentStream = localStreamRef.current
+    const currentTrack = currentStream?.getVideoTracks()[0]
+
+    // Eğer kamera kapalıysa (videoEnabled === false), yönü değiştirip açıldığında uygula
+    // veya kullanıcıya bilgi ver. Şimdilik yönü değiştirip track'i tekrar başlatıyoruz.
+    const nextFacing = cameraFacingRef.current === 'user' ? 'environment' : 'user'
+
+    // Yeni track için cihaz ID'si bulmayı dene (mevcut track'i durdurmadan önce)
+    let deviceId: string | undefined
     try {
-      track.applyConstraints({ facingMode: next }).catch(() => undefined)
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      const videoInputs = devices.filter((d) => d.kind === 'videoinput')
+      // facingMode'e göre uygun cihazı bul
+      const target = videoInputs.find((d) => {
+        const facing = (d as MediaDeviceInfo & { facing?: string }).facing
+        return facing === nextFacing
+      })
+      if (target) deviceId = target.deviceId
     } catch {
-      /* bazı WebView'lar/facingMode desteklemez */
+      console.warn('[flipCamera] enumerateDevices failed, falling back to facingMode')
     }
-  }, [])
+
+    let newStream: MediaStream | null = null
+    let newTrack: MediaStreamTrack | null = null
+
+    // 1. deviceId ile dene
+    if (deviceId) {
+      try {
+        newStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { deviceId: { exact: deviceId } },
+        })
+        newTrack = newStream.getVideoTracks()[0]
+      } catch (e) {
+        console.warn('[flipCamera] getUserMedia with exact deviceId failed:', e)
+      }
+    }
+
+    // 2. facingMode exact ile dene
+    if (!newTrack) {
+      try {
+        newStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { exact: nextFacing } },
+        })
+        newTrack = newStream.getVideoTracks()[0]
+      } catch (e) {
+        console.warn('[flipCamera] getUserMedia with exact facingMode failed:', e)
+      }
+    }
+
+    // 3. facingMode ideal (fallback) ile dene
+    if (!newTrack) {
+      try {
+        newStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: nextFacing },
+        })
+        newTrack = newStream.getVideoTracks()[0]
+      } catch (e) {
+        console.warn('[flipCamera] getUserMedia with ideal facingMode failed:', e)
+      }
+    }
+
+    // Hiçbiri başarılı olmadıysa hata ver ve çık
+    if (!newTrack) {
+      console.warn('[flipCamera] All camera switch attempts failed')
+      return
+    }
+
+    // Yeni track'in enabled durumunu videoEnabled ile eşitle
+    newTrack.enabled = videoEnabled
+
+    // Mevcut track'i durdur (Android'de kamerayı kilitlememek için)
+    if (currentTrack) {
+      currentTrack.stop()
+      currentStream?.removeTrack(currentTrack)
+    }
+
+    // Başarılı: yeni track'i yerel stream'e ekle
+    cameraFacingRef.current = nextFacing
+    if (currentStream && newTrack) {
+      currentStream.addTrack(newTrack)
+    } else if (newStream) {
+      // Mevcut ses track'lerini koru, sadece video değiştir
+      const audioTracks = currentStream?.getAudioTracks() ?? []
+      const mergedStream = new MediaStream([...audioTracks, newTrack])
+      localStreamRef.current = mergedStream
+      setLocalStream(mergedStream)
+    }
+
+    // Tüm aktif RTCPeerConnection video sender'larında replaceTrack çağır
+    // Transceiver üzerinden bul (eski track stop edildiği için sender.track null olabilir)
+    await Promise.all(
+      Array.from(peersRef.current.entries()).map(async ([participantId, peer]) => {
+        // Bağlantı kapalıysa atla
+        if (peer.connectionState === 'closed' || peer.connectionState === 'failed') {
+          console.warn(`[flipCamera] Skipping peer ${participantId}: connectionState=${peer.connectionState}`)
+          return
+        }
+
+        // Video sender'ları transceiver üzerinden bul (daha güvenilir)
+        const videoSenders = peer
+          .getTransceivers()
+          .filter((t) => t.receiver.track?.kind === 'video' && t.sender)
+          .map((t) => t.sender)
+
+        if (videoSenders.length === 0) {
+          // Fallback: sender.track ile dene (track henüz ended olmamış olabilir)
+          const fallbackSenders = peer.getSenders().filter((s) => s.track?.kind === 'video')
+          if (fallbackSenders.length > 0) {
+            videoSenders.push(...fallbackSenders)
+          }
+        }
+
+        if (videoSenders.length === 0) {
+          console.warn(`[flipCamera] No video sender found for peer ${participantId}`)
+          return
+        }
+
+        // Tüm video sender'lar için replaceTrack çağır
+        await Promise.all(
+          videoSenders.map(async (sender) => {
+            try {
+              await sender.replaceTrack(newTrack)
+              console.log(`[flipCamera] replaceTrack succeeded for peer ${participantId}`)
+            } catch (err) {
+              console.warn(`[flipCamera] replaceTrack failed for peer ${participantId}:`, err)
+            }
+          })
+        )
+      })
+    )
+
+    // Eski video track'i temizle (yeni track eklendikten sonra)
+    if (currentTrack && currentStream) {
+      currentStream.removeTrack(currentTrack)
+    }
+  }, [videoEnabled])
 
   /** Bağlı Bluetooth/kablolu ses çıkış cihazlarını tazele. */
   const refreshAudioDevices = useCallback(async () => {
