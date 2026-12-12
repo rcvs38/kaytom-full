@@ -181,9 +181,23 @@ export function clearUpdateSeen(): void {
  *    yeniden basımında (re-publish) "yeni sürüm" uyarısı vermesini sağlar,
  *    fakat sunucunun buildCode ölçeği (10015) yerel versionCode (10) ile
  *    karıştırılarak yanlış uyarı vermesini engeller.
+ * 3. Zorunlu **değilse** ve bu sürüm daha önce "Daha Sonra" ile kapatılmışsa → gösterme.
  */
-export function shouldShowUpdate(info: AppUpdateInfo | null, myVersion: string): boolean {
+export function shouldShowUpdate(info: AppUpdateInfo | null, myVersion: string, mandatory = false): boolean {
   if (!info || !info.version) return false
+  // Zorunlu güncellemeler her zaman gösterilir
+  if (mandatory) {
+    // 1) Semver önce: major.minor.patch daha yeni mi?
+    if (semverGt(info.version, myVersion)) return true
+    // 2) Aynı semverse: buildCode karşılaştırması (aynı ölçekteyse geçerli)
+    if (info.version === myVersion && info.buildCode > deriveBuildCode(myVersion)) return true
+    return false
+  }
+  // Zorunlu değilse: daha önce görüldüyse gösterme
+  const seen = readSeen()
+  if (seen && (semverGt(seen.version, info.version) || (seen.version === info.version && seen.buildCode >= info.buildCode))) {
+    return false
+  }
   // 1) Semver önce: major.minor.patch daha yeni mi?
   if (semverGt(info.version, myVersion)) return true
   // 2) Aynı semverse: buildCode karşılaştırması (aynı ölçekteyse geçerli)
@@ -244,7 +258,7 @@ export function consumeIncomingAppUpdate(payload: Record<string, unknown>): void
     publishedAt: String(payload.publishedAt ?? ''),
   }
   void cachedCurrentVersion().then((myVersion) => {
-    if (shouldShowUpdate(info, myVersion)) presentUpdate(info)
+    if (shouldShowUpdate(info, myVersion, info.mandatory)) presentUpdate(info)
   })
 }
 
@@ -256,7 +270,7 @@ export async function refreshUpdateCheck(): Promise<AppUpdateInfo | null> {
   const latest = await fetchLatestUpdate()
   if (!latest) return null
   const myVersion = await cachedCurrentVersion()
-  if (shouldShowUpdate(latest, myVersion)) {
+  if (shouldShowUpdate(latest, myVersion, latest.mandatory)) {
     presentUpdate(latest)
     return latest
   }
