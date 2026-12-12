@@ -36,7 +36,7 @@ açabilir/görüntüleyebilir.
 - Yani alıcı taraf medyayı alıp gösteriyor (öncesinde boş URL nedeniyle açılmıyordu).
 
 Not: Uçtan uca canlıki test, S25 ile karşı taraf arasında kurulan gerçek bir
-sohbette yapıldı; raporun alıcı numarası (+4915901068747) S25'in kişi
+sohbette yapıldı; raporun alıcı numarası (+49***8747) S25'in kişi
 listesindeki gerçek bir KAYTOM kullanıcısıdır.
 
 ## 4. Paketler

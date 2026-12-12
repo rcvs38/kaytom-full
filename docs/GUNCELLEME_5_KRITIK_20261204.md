@@ -3,8 +3,8 @@ Tarih: 2026-12-04 | Relay: https://kaytom-tomkay-relay.onrender.com/health (v202
 
 Cihazlar
 - S25 Ultra (R3GYB09Z90H, SM-S938B): WebView CDP tcp:9222, com.kaytom.app,
-  kimlik `5141c8ba84c2c80afb71495f`, telefon +4917682235965
-- PC KAYTOM: CDP 9223, electron (KAYTOM-Setup-1.0.0.exe), kimlik `5816e3b80c4827088e706e90`, telefon +491709998877
+  kimlik `5141c8ba84c2c80afb71495f`, telefon +49***35965
+- PC KAYTOM: CDP 9223, electron (KAYTOM-Setup-1.0.0.exe), kimlik `5816e3b80c4827088e706e90`, telefon +49***8877
 
 ## 1) Maksimum dosya gönderim/alım limiti 1 GB + parçalı akış
 - Kesin sınır `MAX_FILE_BYTES = 1.073.741.824` (1 GB / 1.024 MB) — AppContext,

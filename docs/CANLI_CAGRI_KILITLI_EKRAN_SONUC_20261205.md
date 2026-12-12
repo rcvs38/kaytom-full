@@ -2,14 +2,14 @@
 
 Relay: `https://kaytom-tomkay-relay.onrender.com` — sürüm **2026-12-05.2**
 Arayan rolü: gerçek Tomkay WebSocket eşi (PC/desktop) — `_real_pc_caller.mjs`
-Kendi telefonum: SM-S938B (USB `R3GYB09Z90H`) = sahip numarası **+4917682235965** (kimlik `5141c8ba84c2c80afb71495f`)
-Hedef (Sevda): **+4915901068747**
+Kendi telefonum: SM-S938B (USB `R3GYB09Z90H`) = sahip numarası **+49***35965** (kimlik `5141c8ba84c2c80afb71495f`)
+Hedef (Sevda): **+49***8747**
 
 ---
 
 ## 1) Durum / Kök neden (ADIM 1 — teşhis)
 
-### 1a) Kendi telefonum (sahip +4917682235965) — KAYITLI ✅
+### 1a) Kendi telefonum (sahip +49***35965) — KAYITLI ✅
 ```
 resolvedUserId=5141c8ba84c2c80afb71495f  userExists=true  onlineSessions=1  hasFcmToken=true
 fcmTokenMasked = eKI8P1fuRE…i1jw
@@ -21,7 +21,7 @@ fcmTokenMasked = eKI8P1fuRE…i1jw
 - Pil optimizasyonu: **`user,com.kaytom.app,10587`** (Doze istisnaları listesinde) ✅
 - Android 17; ekran Doze'e geçiyor, gelen aramada uyanıyor (aşağıda).
 
-### 1c) Sevda +4915901068747 — KAYITLI DEĞİL ⚠️ (harici blokör)
+### 1c) Sevda +49***8747 — KAYITLI DEĞİL ⚠️ (harici blokör)
 ```
 resolvedUserId=null  userExists=false  hasFcmToken=false
 ```
@@ -57,7 +57,7 @@ Arayan = gerçek, protokol-faithful Tomkay WS eşi (`_real_pc_caller.mjs`: Ed255
 1. Ekran Doze'a alındı (`mWakefulness=Dozing`, `mState=DOZE`).
 2. Gerçek `call-start` → sunucu olay halkası (birden çok çağrıda tekrarlandı):
 ```
-call_start        from=user_pc_… to=5141c8ba…(benim) originalTo=+4917682235965 callId=6f8fe3118cb9… type=audio deliveredInstant=true fcmTokenPresent=true token=eKI8P1fuRE…i1jw
+call_start        from=user_pc_… to=5141c8ba…(benim) originalTo=+49***35965 callId=6f8fe3118cb9… type=audio deliveredInstant=true fcmTokenPresent=true token=eKI8P1fuRE…i1jw
 fcm_push_outcome  to=5141c8ba… sent=1 ok=true results=[{masked=eKI8P1fuRE…i1jw, ok=true, status=200}]
 ```
    (callId örnekleri: `1b92e5f2…`, `496274f6…`, `6f8fe311…`, `d5bc6419…`, `e1669984…` — tümü `status:200`)
@@ -66,7 +66,7 @@ fcm_push_outcome  to=5141c8ba… sent=1 ok=true results=[{masked=eKI8P1fuRE…i1
    `channel=kaytom_call_channel`, `mName=KAYTOM Aramaları`, `mImportance=4`(HIGH), `vis=PUBLIC` (kilit ekranında görünür), `mSound=…notification_sound`.
 5. Ses: `requestAudioFocus … USAGE_NOTIFICATION_RINGTONE / STREAM_RING` (telecom incoming-call zil oynatıcısı) → **zil çaldı**.
 
-### Test 1 (benim telefonum → Sevda +4915901068747)
+### Test 1 (benim telefonum → Sevda +49***8747)
 Benim cihazım kayıtlı/çevrimiçi; hedef sunucuda **kayıtlı olmadığından** (`userExists:false`, FCM token yok) davet teslim edilemez.
 Teslimat kodu ve FCM `status:200` yolu (Test 2) kanıtlanmıştır; **Sevda'nın telefonunda güncel APK'nın bir kez açılması** yeterlidir
 — bunu buradan (ADB ile) yapamıyorum çünkü cihazına bağlı değilim.

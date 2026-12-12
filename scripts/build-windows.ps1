@@ -1,6 +1,11 @@
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
+# package.json'dan sürümü oku
+$packageJson = Get-Content 'package.json' -Raw | ConvertFrom-Json
+$version = $packageJson.version
+Write-Host "Sürüm: $version"
+
 Write-Host '[1/2] Web derlemesi ve tip kontrolu...'
 npm run build
 if ($LASTEXITCODE -ne 0) { throw 'Web derlemesi basarisiz.' }
@@ -43,8 +48,17 @@ if ($LASTEXITCODE -ne 0) { throw 'Installer uretimi basarisiz.' }
 $signScript = Join-Path $PSScriptRoot 'sign-local.ps1'
 if (Test-Path $signScript) {
   Write-Host '[3/3] Yerel kod imzalama...'
-  & $signScript -Targets @('release\KAYTOM-Setup-1.0.0.exe', 'release\win-unpacked\KAYTOM.exe')
-  if ($LASTEXITCODE -ne 0) { throw 'Yerel imzalama basarisiz.' }
+  $installerPath = "release\KAYTOM-Setup-$version.exe"
+  $unpackedExePath = "release\win-unpacked\KAYTOM.exe"
+  $targets = @()
+  if (Test-Path $installerPath) { $targets += $installerPath }
+  if (Test-Path $unpackedExePath) { $targets += $unpackedExePath }
+  if ($targets.Count -gt 0) {
+    & $signScript -Targets $targets
+    if ($LASTEXITCODE -ne 0) { throw 'Yerel imzalama basarisiz.' }
+  } else {
+    Write-Host "UYARI: İmzalanacak dosya bulunamadı (installer: $installerPath, unpacked: $unpackedExePath) - atlanıyor."
+  }
 }
 
 $exe = Get-ChildItem -Path 'release' -Filter 'KAYTOM-Setup-*.exe' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1

@@ -306,7 +306,7 @@ export function CallOverlay() {
         </div>
       ) : (
         <>
-          <div className={cn('grid flex-1 gap-3 overflow-y-auto p-3 sm:p-5', call.participants.length > 2 ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2', call.isGroup && call.participants.length >= 4 ? 'pb-20' : '')}>
+          <div className={cn('grid flex-1 gap-3 overflow-y-auto p-3 sm:p-5', call.participants.length > 2 ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2', call.isGroup && call.participants.length >= 4 ? 'pb-36' : '')}>
             {call.participants.map(renderTile)}
           </div>
           {Object.keys(remoteStreams).map((id) => (

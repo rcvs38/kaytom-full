@@ -1,6 +1,6 @@
 # KAYTOM — Ses & Zil Tonu Yöneticisi (v1.0.4) Canlı Doğrulama Kanıtları (2026-12-05)
 
-Cihaz: **SM-S938B** (Android 17 / SDK 37) — ADB `R3GYB09Z90H` · Sahip numarası `+4917682235965`
+Cihaz: **SM-S938B** (Android 17 / SDK 37) — ADB `R3GYB09Z90H` · Sahip numarası `+49***35965`
 Relay: `https://kaytom-tomkay-relay.onrender.com`
 
 ---

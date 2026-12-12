@@ -2,8 +2,8 @@
 Tarih: 2026-12-04 | Relay: https://kaytom-tomkay-relay.onrender.com/health (v2026-12-04.3)
 
 ## Cihazlar
-- S25 Ultra (R3GYB09Z90H, SM-S938B): WebView CDP tcp:9222, com.kaytom.app, kimlik `5141c8ba84c2c80afb71495f`, telefon +4917682235965
-- PC KAYTOM masaüstü: CDP 9223, electron, kimlik `5816e3b80c4827088e706e90`, telefon +491709998877
+- S25 Ultra (R3GYB09Z90H, SM-S938B): WebView CDP tcp:9222, com.kaytom.app, kimlik `5141c8ba84c2c80afb71495f`, telefon +49***35965
+- PC KAYTOM masaüstü: CDP 9223, electron, kimlik `5816e3b80c4827088e706e90`, telefon +49***8877
 
 ## TEST 1 — PC → Telefon mesaj (lookupMany → send → ack → delivered)
 PC gönderir:

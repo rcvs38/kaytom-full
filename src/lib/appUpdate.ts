@@ -173,17 +173,22 @@ export function clearUpdateSeen(): void {
  * Sunucudaki sürüm kurulu sürümden yeni mi, yoksa daha önce gösterilmiş
  * "Daha Sonra" ile kapatılmış bir sürümden daha yeni mi? Zorunlu güncelleme
  * her durumda yeniden gösterilir. `myVersion` kurulu uygulama sürümüdür.
+ * 
+ * Karşılaştırma sırası:
+ * 1. Önce semver (major.minor.patch): sunucu sürümü > kurulu sürüm → güncelleme var.
+ * 2. Aynı semverde (1.0.10 == 1.0.10): yalnızca buildCode aynı ölçekteyse
+ *    (sunucu buildCode > yerel deriveBuildCode) devreye girer. Bu, aynı sürümün
+ *    yeniden basımında (re-publish) "yeni sürüm" uyarısı vermesini sağlar,
+ *    fakat sunucunun buildCode ölçeği (10015) yerel versionCode (10) ile
+ *    karıştırılarak yanlış uyarı vermesini engeller.
  */
 export function shouldShowUpdate(info: AppUpdateInfo | null, myVersion: string): boolean {
   if (!info || !info.version) return false
-  const newerThanInstalled = info.buildCode > deriveBuildCode(myVersion) || semverGt(info.version, myVersion)
-  if (!newerThanInstalled) return false
-  const seen = readSeen()
-  if (seen && !info.mandatory) {
-    const notNewerThanSeen = info.buildCode <= seen.buildCode && !semverGt(info.version, seen.version)
-    if (notNewerThanSeen) return false
-  }
-  return true
+  // 1) Semver önce: major.minor.patch daha yeni mi?
+  if (semverGt(info.version, myVersion)) return true
+  // 2) Aynı semverse: buildCode karşılaştırması (aynı ölçekteyse geçerli)
+  if (info.version === myVersion && info.buildCode > deriveBuildCode(myVersion)) return true
+  return false
 }
 
 /* -------------------------------------------------------------------------- */

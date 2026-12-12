@@ -1,5 +1,5 @@
 KAYTOM — Gerçek canlı aramada (ekran KAPALI/Doze) cihazda oluşan GELEN ARAMA bildirimi — dumpsys notification çıktısı
-Kayıt anı: 2026-12-05 ~16:36, callId=e16699843040058e61b57035, arayan=user_pc_bf0fe51d6a24, hedef=+4917682235965 (benim telefonum, SM-S938B)
+Kayıt anı: 2026-12-05 ~16:36, callId=e16699843040058e61b57035, arayan=user_pc_bf0fe51d6a24, hedef=+49***35965 (benim telefonum, SM-S938B)
 (Tüm aramalarda: call_start deliveredInstant=true fcmTokenPresent=true; fcm_push_outcome sent=1 ok=true status=200)
 
 NotificationRecord(pkg=com.kaytom.app ...)

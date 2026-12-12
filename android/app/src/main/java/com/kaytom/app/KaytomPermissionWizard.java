@@ -98,7 +98,7 @@ public class KaytomPermissionWizard {
         return allCriticalGranted();
     }
 
-    private enum Step { NOTIFICATION, BATTERY, FULL_SCREEN, OVERLAY }
+    private enum Step { NOTIFICATION, BATTERY, BATTERY_OEM, FULL_SCREEN, OVERLAY }
 
     /** MainActivity.onResume'den çağrılır; açık diyalog yoksa sıradaki eksik izni sorar. */
     public void onActivityResumed() {
@@ -120,6 +120,10 @@ public class KaytomPermissionWizard {
     private Step nextMissingStep() {
         if (needsNotification(activity) && !promptedThisSession.contains("NOTIFICATION")) return Step.NOTIFICATION;
         if (needsBattery(activity) && !promptedThisSession.contains("BATTERY")) return Step.BATTERY;
+        // OEM pil kısıtlama rehberliği: standart "Pil optimizasyonu" izni verildiyse bile
+        // Xiaomi/Samsung/Huawei vb. cihazlarda "Kısıtlama yok" / "Arka plan koruması" ayarı
+        // ayrı bir ekrandan yapılır. Bu adım kritik izinler tamamlanmadan bir kez gösterilir.
+        if (needsBattery(activity) && !promptedThisSession.contains("BATTERY_OEM")) return Step.BATTERY_OEM;
         if (needsFullScreen(activity) && !promptedThisSession.contains("FULL_SCREEN")) return Step.FULL_SCREEN;
         if (needsOverlay(activity) && !promptedThisSession.contains("OVERLAY")) return Step.OVERLAY;
         return null;
@@ -136,7 +140,11 @@ public class KaytomPermissionWizard {
                 break;
             case BATTERY:
                 title = "Pil Optimizasyonu";
-                message = "Aramaların ekran kapalıyken de çalışabilmesi için KAYTOM'un pil optimizasyonundan muaf tutulması gerekiyor. Açılan ekranda 'Kısıtlanmamış' seçeneğini seçin.";
+                message = "Aramaların ekran kapalıyken de çalışabilmesi için KAYTOM'un pil optimizasyonundan muaf tutulması gerekiyor. Açılan ekranda 'Kısıtlama yok' / 'Unrestricted' seçeneğini seçin.";
+                break;
+            case BATTERY_OEM:
+                title = "Arka Plan Pil Ayarı (Üretici Özel)";
+                message = "Cihaz üreticiniz (" + manufacturerName() + ") arka planda çalışan uygulamaları kısıtlayabilir. Kilit ekranında arama gelsin diye KAYTOM için 'Kısıtlama yok' / 'Arka plan koruması açık' ayarını etkinleştirin. Devam Et ile ilgili ayar ekranı açılacak.";
                 break;
             case FULL_SCREEN:
                 title = "Tam Ekran Bildirim İzni";
@@ -177,6 +185,10 @@ public class KaytomPermissionWizard {
                     battery.setData(Uri.parse("package:" + activity.getPackageName()));
                     activity.startActivity(battery);
                     break;
+                case BATTERY_OEM:
+                    // Üreticiye özel pil/arka plan ayar ekranını aç (güvenli try/catch fallback ile)
+                    openBatteryOptimizationSettings(activity);
+                    break;
                 case FULL_SCREEN:
                     if (Build.VERSION.SDK_INT >= 34) {
                         Intent fs = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
@@ -192,6 +204,56 @@ public class KaytomPermissionWizard {
             }
         } catch (Exception e) {
             Log.w(TAG, "Sistem ekranı açılamadı: " + step, e);
+        }
+    }
+
+    /**
+     * Üreticiye özel pil optimizasyonu / arka plan kısıtlama ayar ekranını açar.
+     * Mevcut `kaytom_call_channel` ve `USE_FULL_SCREEN_INTENT` akışını bozmaz.
+     * Güvenli try/catch fallback ile uygulama detay ayarlarına (Pil bölümü) düşer.
+     */
+    private static void openBatteryOptimizationSettings(Activity activity) {
+        if (activity == null) return;
+        String manufacturer = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(Locale.ROOT);
+        String pkg = activity.getPackageName();
+        try {
+            if (manufacturer.contains("samsung")) {
+                // Samsung Cihaz Bakımı -> Pil -> Arka plan kullanım sınırları
+                if (startComponent(activity, "com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity")) return;
+                if (startComponent(activity, "com.samsung.android.sm", "com.samsung.android.sm.ui.battery.BatteryActivity")) return;
+            } else if (manufacturer.contains("xiaomi") || manufacturer.contains("redmi") || manufacturer.contains("poco")) {
+                // MIUI Güvenlik Merkezi -> İzinler -> Otomatik başlatma / Pil tasarrufu
+                Intent miui = new Intent("miui.intent.action.APP_PERM_EDITOR");
+                miui.setPackage("com.miui.securitycenter");
+                miui.putExtra("extra_pkgname", pkg);
+                miui.putExtra("extra_uid", activity.getApplicationInfo().uid);
+                if (start(activity, miui)) return;
+                if (startComponent(activity, "com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")) return;
+            } else if (manufacturer.contains("huawei") || manufacturer.contains("honor")) {
+                // Huawei Telefon Yöneticisi -> Başlangıç yönetimi
+                if (startComponent(activity, "com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")) return;
+            } else if (manufacturer.contains("oppo") || manufacturer.contains("realme")) {
+                // OPPO/Realme Güvenlik Merkezi -> Başlangıç yönetimi
+                if (startComponent(activity, "com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")) return;
+                if (startComponent(activity, "com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity")) return;
+            } else if (manufacturer.contains("vivo") || manufacturer.contains("iqoo")) {
+                // Vivo/IQOO İzin Yöneticisi -> Arka plan başlatma
+                if (startComponent(activity, "com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")) return;
+                if (startComponent(activity, "com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManagerActivity")) return;
+            }
+            // Fallback: Uygulama detay ayarları -> Pil (API 26+)
+            Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            details.setData(Uri.parse("package:" + pkg));
+            activity.startActivity(details);
+        } catch (Exception e) {
+            Log.w(TAG, "OEM pil ayar ekranı açılamadı, uygulama detaylarına düşülüyor", e);
+            try {
+                Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                details.setData(Uri.parse("package:" + activity.getPackageName()));
+                activity.startActivity(details);
+            } catch (Exception ex) {
+                Log.w(TAG, "Uygulama detay ayarları da açılamadı", ex);
+            }
         }
     }
 

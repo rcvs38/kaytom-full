@@ -1,7 +1,7 @@
 # KAYTOM — Gerçek Canlı Arama Testi: Kilitli Ekranda Çalmama Teşhisi ve Düzeltme
 
 Tarih: 2026-12-05 | Relay: https://kaytom-tomkay-relay.onrender.com/health
-Sunucu sürümü: **2026-12-05.2** | Arayan: USB `R3GYB09Z90H` (+4917682235965) | Hedef: **+4915901068747** (Sevda)
+Sunucu sürümü: **2026-12-05.2** | Arayan: USB `R3GYB09Z90H` (+49***35965) | Hedef: **+49***8747** (Sevda)
 
 ## 1) Anlık Teşhis (düzeltmeden önce)
 
@@ -11,13 +11,13 @@ Sağlam kanıtlar:
    Eski istemci `phone-register` mesajını yalnızca kurulum sırasında bir kez gönderiyordu;
    o anda WebSocket hazır değilse kayıt SESSİZCE düşüyordu, yeniden denenmiyordu. Bu yüzden
    sahibin numarası bile sunucuda kayıtlı değildi.
-2. **Gerçek UI sesli arama → relay kareleri:** `lookupMany phones=["+4915901068747"]`
+2. **Gerçek UI sesli arama → relay kareleri:** `lookupMany phones=["+49***8747"]`
    + `ids=["user_6ff38ecc996271b4"]` (uygulama kullanıcı kimliği) döngüsü vardı ve
    **hiçbir `send`/`call-start` karesi yoktu.** İstemci telefon hedefini çözemeyince
    daveti asla relay'e göndermiyor → FCM wake asla tetiklenmiyor → kilitli ekranda çalmıyor.
 3. İstemcide `tomkayIdForPhone()` (telefondan deterministik SHA-256 kimlik) vardı ama
    arama yolu onu KULLANMIYORDU; yalnızca sunucunun `phoneToId` eşlemesine güveniyordu.
-4. Hedef `+4915901068747` sunucuda kayıtlı değildi (`userExists:false`); `+491590106879`
+4. Hedef `+49***8747` sunucuda kayıtlı değildi (`userExists:false`); `+49***879`
    kaydı da yok (kişi listesinde de yok). **Token "eski sürümden kalma" değildi — hiç yoktu.**
 5. `fcm_register` akışı çalışıyordu: sahibin cihazındaki token (`eKI8P1fuRE…i1jw`)
    sunucuda kayıtlıydı ve `status:200` ile push teslim ediliyordu (aşağıda).
@@ -36,10 +36,10 @@ Sağlam kanıtlar:
 ### 3a) Kayıt onarımı
 Yeni APK açılışında sunucu olay halkası:
 ```
-phone_register  id=5141c8ba84c2c80afb71495f phone=+4917682235965 deviceId=0370f7e1-13e platform=android
+phone_register  id=5141c8ba84c2c80afb71495f phone=+49***35965 deviceId=0370f7e1-13e platform=android
 fcm_register    id=5141c8ba84c2c80afb71495f token=eKI8P1fuRE…i1jw
 ```
-`/api/admin/summary` → `registeredPhones: 1`; `diag/phone?phone=+4917682235965` →
+`/api/admin/summary` → `registeredPhones: 1`; `diag/phone?phone=+49***35965` →
 `resolvedUserId=5141…, hasFcmToken=true`; `phoneToIdKeys` artık 6 varyantı içeriyor.
 
 ### 3b) PC → Telefon sesli arama (FCM push **status:200** + zil)
@@ -57,9 +57,9 @@ Telefonumun **Aramalar** sekmesindeki "Görüntülü arama başlat" butonu ile P
 - Her iki uçta **2 video akışı aktif** (yerel 480×640 + uzak 640×480), **"Bağlandı · 00:14"**.
 - Uçtan uca tomkay sinyali + sunucu `call_signal` kaydı (hedef PC online, token'sız: `deliveredInstant=true`).
 
-### 3d) Hedefe (+4915901068747) gerçek sesli arama
+### 3d) Hedefe (+49***8747) gerçek sesli arama
 Yeni istemci artık hedefi **deterministik kimlik `c324bc9ebf1b80645aa94b0e`** ile soruyor
-(`lookupMany phones=[…,+4915901068747] ids=[c324bc9…]`), çağrı UI'ı açılıyor. Ancak hedef
+(`lookupMany phones=[…,+49***8747] ids=[c324bc9…]`), çağrı UI'ı açılıyor. Ancak hedef
 telefon sunucuda **kayıtlı değil** (`userExists:false`, deploy sonrası ücretsiz plan /data'yı
 sıfırladı) → davet teslim edilmiyor. **Bu, beklenen adımdır:** Hedef telefonun yeni APK'yı
 kurup **bir kez açması** gerekir (kayıt + `phone-register` + FCM token oluşur); ardından aynı

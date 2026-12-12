@@ -383,9 +383,11 @@ function start(port, dbFile) {
 
         // ---------- CANLI TEŞHİS (Uygulama Sahibi) ----------
         // Hedef telefonun kaydı, çevrimiçi oturumu ve FCM token durumunu döner.
+        // Varsayılan yanıt sadece gerekli alanları içerir; ?full=1 ile ham listeler de dönülür.
         if (method === 'GET' && path === '/api/admin/diag/phone') {
           if (!authed(true)) return;
           const phoneParam = String(url.searchParams.get('phone') || '').trim();
+          const full = url.searchParams.get('full') === '1';
           const p = normalizePhoneNumber(phoneParam) || '';
           const resolvedId = p ? findUserIdByPhone(p) : null;
           const user = resolvedId ? db.users[resolvedId] : null;
@@ -398,7 +400,7 @@ function start(port, dbFile) {
           const userPhoneHits = p
             ? Object.entries(db.users).filter(([, u]) => u && u.phone && normalizePhoneNumber(u.phone) === p).map(([id, u]) => ({ id, phone: u.phone }))
             : [];
-          return reply(200, {
+          const response = {
             ok: true,
             query: phoneParam,
             normalized: p || '',
@@ -409,14 +411,16 @@ function start(port, dbFile) {
             fcmTokenMasked: maskToken(fcmToken),
             phoneToIdMatches: matches,
             userPhoneHits,
-            totalPhoneToId: Object.keys(db.phoneToId).length,
-            totalFcm: Object.keys(db.fcm).length,
-            totalUsers: Object.keys(db.users).length,
-            // Yöneticiye tam görünüm: tüm eşleme anahtarları, kimliği olanlar ve FCM token'lı kimlikler
-            phoneToIdKeys: Object.keys(db.phoneToId),
-            userIds: Object.keys(db.users),
-            fcmIds: Object.keys(db.fcm),
-          });
+          };
+          if (full) {
+            response.totalPhoneToId = Object.keys(db.phoneToId).length;
+            response.totalFcm = Object.keys(db.fcm).length;
+            response.totalUsers = Object.keys(db.users).length;
+            response.phoneToIdKeys = Object.keys(db.phoneToId);
+            response.userIds = Object.keys(db.users);
+            response.fcmIds = Object.keys(db.fcm);
+          }
+          return reply(200, response);
         }
 
         // Son teşhis olayları (token'lar maskelidir)

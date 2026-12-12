@@ -42,7 +42,7 @@ curl -X POST https://<relay>/api/update/publish \
 
 Ortam değişkenleri: `ADMIN_KEY` (Uygulama Sahibi yayın/yonetim anahtarı; boşsa varsayılan
 `kaytom-admin-2026` kullanılır — üretimde mutlaka Render panelinden değiştirin),
-`OWNER_PHONE` (Uygulama Sahibi numarası, varsayılan `+4917682235965`), `GITHUB_OWNER`,
+`OWNER_PHONE` (Uygulama Sahibi numarası, varsayılan `+49***35965`), `GITHUB_OWNER`,
 `GITHUB_REPO`, `GITHUB_TOKEN` (opsiyonel, GitHub API kotasını artırır),
 `UPDATE_VERSION` vb. (isteğe bağlı env tabanlı sabit sürüm).
 
@@ -70,7 +70,7 @@ geçersiz anahtar **401 Unauthorized** döndürür. PIN `/api/admin/change-pin` 
 # VIP ekle
 curl -X POST https://<relay>/api/admin/vip/add \
   -H 'Content-Type: application/json' -H 'Authorization: Bearer SAHIP_PIN' \
-  -d '{"phone":"+4915123456789"}'
+  -d '{"phone":"+49***56789"}'
 # PIN değiştir
 curl -X POST https://<relay>/api/admin/change-pin \
   -H 'Content-Type: application/json' -H 'Authorization: Bearer SAHIP_PIN' \
