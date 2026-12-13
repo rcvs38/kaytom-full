@@ -101,6 +101,26 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Native arka plan WebSocket servisi: uygulama kapalıyken/ekran
+             kilitliyken Tomkay şifreli zarf rölesine doğrudan native
+             OkHttp WebSocket ile bağlanır. PARTIAL_WAKE_LOCK + WifiLock
+             ile Doze/idle modunda bağlantı canlı tutulur. -->
+        <service
+            android:name="com.kaytom.app.KaytomBackgroundRelayService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Boot ve paket güncelleme sonrası arka plan servisini otomatik başlat -->
+        <receiver
+            android:name="com.kaytom.app.KaytomBackgroundRelayService$BootReceiver"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Arama için Full-Screen Intent: MainActivity kilit ekranında
              uyanıp "Kabul Et / Reddet" ekranını gösterir (showWhenLocked +
              turnScreenOn, setShowWhenLocked/setTurnScreenOn ile de Java'da
