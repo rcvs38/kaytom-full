@@ -6,9 +6,12 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
@@ -43,6 +46,11 @@ public class KaytomFirebaseMessagingService extends FirebaseMessagingService {
                 || "video".equals(payload.optString("callType", ""));
 
         if ("call".equals(kind) || "kaytom-call".equals(type)) {
+            // Kilitli ekran / Doze: data-only FCM mesajı geldiğinde işlemcinin
+            // uyumaması, ön plan arama servisinin başlaması ve tam ekran
+            // niyetinin güvenilir açılması için kısa bir partial wake lock al.
+            wakeForIncomingCall();
+            startCallForegroundService();
             KaytomCallService.showIncoming(this, callId, fromName, video);
             return;
         }
@@ -52,6 +60,38 @@ public class KaytomFirebaseMessagingService extends FirebaseMessagingService {
     @Override
     public void onNewToken(String token) {
         KaytomPushPlugin.storeToken(this, token);
+    }
+
+    /**
+     * Gelen arama FCM'i işlenirken CPU'nun uyumasını engeller. Kilitli ekranda
+     * bildirim kanalı zilini ve full-screen intent'i zamanında çalıştırmak için
+     * 10 saniyelik partial wake lock yeterlidir; sonra kendiliğinden bırakılır.
+     */
+    private void wakeForIncomingCall() {
+        try {
+            PowerManager manager = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (manager == null) return;
+            PowerManager.WakeLock wakeLock = manager.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK, "Kaytom:IncomingCallPush");
+            wakeLock.setReferenceCounted(false);
+            wakeLock.acquire(10_000);
+        } catch (Exception error) {
+            Log.w("KAYTOM_PUSH", "Incoming call wake lock alınamadı", error);
+        }
+    }
+
+    /**
+     * Arama sinyalini arka planda canlı tutan ön plan servisini başlatır.
+     * Android 12+ arka plandan FGS başlatmayı kısıtlayabildiği için hata
+     * yutulur; full-screen intent + kanal zili yine de çalışır.
+     */
+    private void startCallForegroundService() {
+        try {
+            KaytomCallService.ensureChannel(this);
+            ContextCompat.startForegroundService(this, new Intent(this, KaytomCallService.class));
+        } catch (Exception error) {
+            Log.w("KAYTOM_PUSH", "Call foreground service başlatılamadı", error);
+        }
     }
 
     private void showMessage(String title, String body) {

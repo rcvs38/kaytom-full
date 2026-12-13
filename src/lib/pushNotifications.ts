@@ -24,7 +24,21 @@ interface KaytomPushPlugin {
 
 const plugin = registerPlugin<KaytomPushPlugin>('KaytomPush')
 let started = false
+let availability: boolean | null = null
 let cleanups: Array<() => void> = []
+
+/**
+ * FCM bu derlemede kullanılabilir mi? (google-services.json yoksa false.)
+ * false dönerse uygulama boştayken aramaları WebSocket ile almak zorundadır;
+ * bu yüzden çağıran taraf sessiz ön plan servisini açar.
+ */
+export async function isPushAvailable(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false
+  if (availability !== null) return availability
+  const info = await plugin.isAvailable().catch(() => ({ available: false }))
+  availability = Boolean(info.available)
+  return availability
+}
 
 function routePush(payload: Record<string, unknown> | null | undefined): void {
   if (!payload || Object.keys(payload).length === 0) return
@@ -43,12 +57,24 @@ async function consumePending(): Promise<void> {
   routePush(pending)
 }
 
+/**
+ * FCM jetonunu sessizce tazeler: uygulama ön plana geldiğinde veya ağ
+ * değiştiğinde jeton döndürülmüş olabilir. Yeni jeton röleye kaydedilir ve
+ * bekleyen WebSocket bağlantısı uyandırılır.
+ */
+export async function refreshPushRegistration(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  const tokenInfo: { token?: string } = await plugin.getToken().catch(() => ({}))
+  if (tokenInfo.token) registerFcmToken(tokenInfo.token)
+  wakeTomkay()
+}
+
 export async function startPushNotifications(): Promise<boolean> {
   if (started || !Capacitor.isNativePlatform()) return false
   // Bildirim izni ilk açılış izin sırasında (mikrofon → kamera → konum →
   // rehber → bildirim) zaten istenir; burada ikinci bir dialog açılmaz.
-  const info = await plugin.isAvailable().catch(() => ({ available: false }))
-  if (!info.available) return false
+  const available = await isPushAvailable()
+  if (!available) return false
 
   started = true
   const pushListener = await plugin.addListener('pushEvent', (data) => routePush(data))
@@ -59,7 +85,11 @@ export async function startPushNotifications(): Promise<boolean> {
 
   await consumePending()
   const appHandle = await App.addListener('appStateChange', ({ isActive }) => {
-    if (isActive) void consumePending()
+    if (isActive) {
+      // Ön plana dönüşte bekleyen push'u işle, jetonu ve WS bağlantısını tazele.
+      void consumePending()
+      void refreshPushRegistration()
+    }
   })
   cleanups.push(() => void appHandle.remove())
   return true

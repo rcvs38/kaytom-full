@@ -134,7 +134,7 @@
         <!-- Arama bildirim kanalı (Android 8.0+ için) -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="kaytom_call_channel" />
+            android:value="kaytom_call_channel_v2" />
             
         <!-- Firebase Analytics (Opsiyonel) -->
         <meta-data

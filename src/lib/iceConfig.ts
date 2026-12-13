@@ -326,6 +326,14 @@ async function buildIceServers(): Promise<RTCIceServer[]> {
     message: `stun=${stun[0].urls.length} turn=${providers.map((item) => item.id).join(',')}`,
   })
   if (typeof RTCPeerConnection === 'undefined') return [...stun, ...turnServers]
+  // Kullanıcının kendi TURN sunucusu yoksa yerleşik uçlar kullanılır. Bu uçlar
+  // (openrelay/metered static) 2024'ten beri yanıt vermiyor; her aramada 5 sn
+  // süren relay probe'u ilk aramanın kurulmasını geciktiriyordu. Yerleşik
+  // uçlarda probe'u atla; ICE zaten doğrudan/STUN adaylarıyla ilerler.
+  if (!(stored ?? custom)) {
+    emitIceDiagnostic({ phase: 'probe', provider: 'builtin', ok: false, message: 'skipped-dead-turn' })
+    return [...stun, ...turnServers]
+  }
   const results = await Promise.all(turnServers.map((server, index) => probeTurn(server, providers[index].id)))
   const working = results.some(Boolean)
   const ordered = working ? turnServers.filter((_, index) => results[index]) : turnServers

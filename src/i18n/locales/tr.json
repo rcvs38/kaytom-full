@@ -486,6 +486,8 @@
     "connected": "Bağlandı",
     "connecting": "Bağlanıyor...",
     "declined": "Reddetti",
+    "waking": "Uyandırılıyor · Bildirim gönderildi…",
+    "offline": "Çevrimdışı",
     "muted": "Sesi kapalı",
     "accept": "Kabul et",
     "decline": "Reddet",

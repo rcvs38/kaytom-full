@@ -150,9 +150,13 @@ class UpdateManager {
   }
 
   /** Yayını başlat: yetkili sahip denetimi → kalıcı diske yaz → WS yayını. */
-  async publish(body) {
+  async publish(body, expectedKey = ADMIN_KEY) {
+    // Yönetici PIN'i panelden değiştirilip db.adminKey'e yazılabiliyor. Bu durumda
+    // modül yüklenirken okunan env/default anahtar bayatlar ve geçerli PIN ile
+    // yapılan OTA yayını yanlışlıkla 403 dönüyordu. Çağıran, doğrulamada kullandığı
+    // GÜNCEL anahtarı (adminKey()) geçirir; eski çağrılar için varsayılan korunur.
     const key = String(body?.key ?? '');
-    if (!key || key !== ADMIN_KEY) return { error: 'unauthorized' };
+    if (!key || key !== expectedKey) return { error: 'unauthorized' };
 
     const source = body?.source === 'manual' ? 'manual' : 'github';
     let next;

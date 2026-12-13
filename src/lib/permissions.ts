@@ -36,7 +36,7 @@ interface KaytomPermissionsPlugin {
   /** Ses çıkışını seçilen cihaza yönlendirir (-1 = otomatik/sistem). */
   setAudioDevice(options: { id: number }): Promise<void>
   /** Sinyal soketlerini Doze'da uyutmayan öncelikli servis. */
-  startCallService(): Promise<void>
+  startCallService(options?: { keepalive?: boolean }): Promise<void>
   stopCallService(): Promise<void>
   batteryOptimization(): Promise<void>
   showIncomingCall(options: { callId: string; caller: string; video: boolean }): Promise<void>
@@ -185,10 +185,10 @@ export async function setCallAudio(enabled: boolean): Promise<void> {
   }
 }
 
-export async function startCallService(): Promise<void> {
+export async function startCallService(keepalive = false): Promise<void> {
   if (!Capacitor.isNativePlatform()) return
   try {
-    await nativePermissions.startCallService()
+    await nativePermissions.startCallService({ keepalive })
   } catch {
     /* service is optional on unsupported devices */
   }

@@ -485,6 +485,8 @@
     "connected": "Connected",
     "connecting": "Connecting...",
     "declined": "Declined",
+    "waking": "Waking up · Notification sent…",
+    "offline": "Offline",
     "muted": "Muted",
     "accept": "Accept",
     "decline": "Decline",

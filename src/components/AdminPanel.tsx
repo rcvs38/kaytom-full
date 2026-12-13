@@ -76,6 +76,10 @@ export function AdminPanel({ open, onClose }: Props) {
   const [notes, setNotes] = useState('')
   const [mandatory, setMandatory] = useState(false)
   const [publishing, setPublishing] = useState(false)
+  // Telefondan yayın: GitHub önizlemesi otomatik doldurur, gerekirse elle düzenlenir.
+  const [publishVersion, setPublishVersion] = useState('')
+  const [publishApkUrl, setPublishApkUrl] = useState('')
+  const [publishExeUrl, setPublishExeUrl] = useState('')
 
   const requirePin = () => {
     if (!ownerPin.trim()) {
@@ -149,7 +153,7 @@ export function AdminPanel({ open, onClose }: Props) {
         const version = tag.startsWith('v') ? tag.slice(1) : tag || release.name || ''
         if (!version) continue
         const exe = assets.find((asset: any) => /^KAYTOM-Setup-[0-9][^/]*\.exe$/i.test(String(asset.name)))
-        setPreview({
+        const nextPreview: AppUpdateInfo = {
           version,
           buildCode: 0,
           apkUrl: apk.browser_download_url || '',
@@ -157,7 +161,12 @@ export function AdminPanel({ open, onClose }: Props) {
           notes: String(release.body || '').slice(0, 2000),
           mandatory: false,
           publishedAt: release.published_at || release.created_at || '',
-        })
+        }
+        setPreview(nextPreview)
+        setPublishVersion(nextPreview.version)
+        setPublishApkUrl(nextPreview.apkUrl)
+        setPublishExeUrl(nextPreview.exeUrl)
+        setNotes((previous) => previous || nextPreview.notes)
         return
       }
       setPreview(null)
@@ -174,7 +183,9 @@ export function AdminPanel({ open, onClose }: Props) {
   }, [open, tab, refreshPublished, refreshPreview])
 
   const publishFromGitHub = async () => {
-    if (!preview) return
+    const version = publishVersion.trim()
+    const apkUrl = publishApkUrl.trim()
+    if (!version || !apkUrl) return
     if (!requirePin()) return
     setPublishing(true)
     try {
@@ -184,16 +195,16 @@ export function AdminPanel({ open, onClose }: Props) {
         body: JSON.stringify({
           key: ownerPin.trim(),
           source: 'manual',
-          version: preview.version,
-          apkUrl: preview.apkUrl,
-          exeUrl: preview.exeUrl,
+          version,
+          apkUrl,
+          exeUrl: publishExeUrl.trim(),
           notes: notes.trim(),
           mandatory,
         }),
       })
       const data = await response.json()
-      if (response.status === 401) {
-        setUnauthorizedMsg('401 Unauthorized — yonetici sifresi hatali.')
+      if (response.status === 401 || response.status === 403) {
+        setUnauthorizedMsg(`${response.status} Unauthorized — yonetici sifresi hatali.`)
         show('Yonetici sifresi hatali.', 'error')
         return
       }
@@ -201,7 +212,7 @@ export function AdminPanel({ open, onClose }: Props) {
         show(t('admin.updateFailed'), 'error')
         return
       }
-      show(t('admin.updatePublished', { version: data.update?.version ?? preview.version }))
+      show(t('admin.updatePublished', { version: data.update?.version ?? version }))
       setPublished(data.update)
       setNotes('')
       setMandatory(false)
@@ -519,6 +530,43 @@ export function AdminPanel({ open, onClose }: Props) {
               {t('admin.updateFetch')}
             </button>
 
+            {/* Telefondan yayın: alanlar GitHub önizlemesiyle dolar, elle düzeltilebilir. */}
+            <Labeled label={'Sürüm (örn. 1.0.13)'}>
+              <input
+                className="input"
+                value={publishVersion}
+                onChange={(event) => setPublishVersion(event.target.value)}
+                placeholder="1.0.13"
+                inputMode="text"
+                autoCapitalize="off"
+                autoCorrect="off"
+              />
+            </Labeled>
+
+            <Labeled label={'APK indirme bağlantısı (GitHub Release)'}>
+              <input
+                className="input"
+                value={publishApkUrl}
+                onChange={(event) => setPublishApkUrl(event.target.value)}
+                placeholder="https://github.com/.../KAYTOM-GUNCEL.apk"
+                inputMode="url"
+                autoCapitalize="off"
+                autoCorrect="off"
+              />
+            </Labeled>
+
+            <Labeled label={'PC (EXE) indirme bağlantısı (opsiyonel)'}>
+              <input
+                className="input"
+                value={publishExeUrl}
+                onChange={(event) => setPublishExeUrl(event.target.value)}
+                placeholder="https://github.com/.../KAYTOM-Setup-1.0.13.exe"
+                inputMode="url"
+                autoCapitalize="off"
+                autoCorrect="off"
+              />
+            </Labeled>
+
             <Labeled label={'Notlar'}>
               <textarea className="input min-h-[64px] resize-none" value={notes} onChange={(event) => setNotes(event.target.value)} />
             </Labeled>
@@ -527,7 +575,7 @@ export function AdminPanel({ open, onClose }: Props) {
 
             <button
               type="button"
-              disabled={!preview || publishing}
+              disabled={!publishVersion.trim() || !publishApkUrl.trim() || publishing}
               onClick={() => void publishFromGitHub()}
               className="btn-primary w-full disabled:opacity-50"
             >

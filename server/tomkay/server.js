@@ -338,7 +338,10 @@ function start(port, dbFile) {
         const body = await readBody(q, 64 * 1024);
         if (!body) return reply(400, { ok: false, error: 'bad_request' });
         if (!authed(true)) return;
-        const result = await updates.publish(body);
+        // authed() db > env > default sırasıyla GÜNCEL PIN'i doğrular; aynı
+        // anahtar UpdateManager'a geçirilmezse panelden değiştirilen PIN ile
+        // yapılan yayın 403 unauthorized dönüyordu.
+        const result = await updates.publish(body, adminKey());
         if (result.error) {
           const status = result.error === 'unauthorized' ? 403 : (result.error === 'github_unavailable' ? 502 : 400);
           return reply(status, { ok: false, error: result.error, detail: result.detail });
@@ -756,9 +759,11 @@ function start(port, dbFile) {
               normalized,
               normalized.replace('+', '00'),
               normalized.replace('+', ''),
-              normalized.replace('+49', '0'),
-              normalized.replace('+49', ''),
-              normalized.startsWith('+49') ? normalized.replace('+49', '015') : null,
+              normalized.startsWith('+49') ? normalized.replace('+49', '0') : null,
+              normalized.startsWith('+49') ? normalized.replace('+49', '') : null,
+              // Eski kod burada '015' ekleyip 015176... gibi var olmayan bir
+              // numara için yanlış eşleme üretiyordu; ulusal yazım yukarıdaki
+              // '0' varyasyonuyla zaten üretiliyor.
               normalized.startsWith('+49') ? normalized.replace('+49', '0049') : null,
             ].filter(v => v && v.length >= 7);
 

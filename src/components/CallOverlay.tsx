@@ -17,7 +17,7 @@ function clock(seconds: number): string {
 
 export function CallOverlay() {
   const { t } = useTranslation()
-  const { me, users, conversations, isBlocked, addMember } = useApp()
+  const { me, users, conversations, isBlocked, addMember, getPeerStatus } = useApp()
   const { show } = useToast()
   const {
     call,
@@ -164,6 +164,11 @@ export function CallOverlay() {
     const sharing = Boolean(participant.screenSharing) || (isSelf && screenSharing)
     const hasVideo = (call.kind === 'video' || sharing) && Boolean(stream?.getVideoTracks?.().length)
     const connected = participant.connection === 'connected'
+    // Karşı taraf çevrimdışıysa FCM ile uyandırılıyor olabilir; kullanıcıya
+    // "bağlanıyor" yerine gerçek durumu göster (çağrı donmuş gibi görünmesin).
+    const peerPresence = isSelf ? null : getPeerStatus(participant.id)
+    const waking = Boolean(peerPresence && !peerPresence.online && peerPresence.pushReady)
+    const offlineNoPush = Boolean(peerPresence && !peerPresence.online && !peerPresence.pushReady)
     return (
       <div
         key={participant.id}
@@ -202,7 +207,11 @@ export function CallOverlay() {
                     ? t('call.connected')
                     : participant.connection === 'declined'
                       ? t('call.declined')
-                      : t('call.connecting')}
+                      : waking
+                        ? t('call.waking', { defaultValue: 'Uyandırılıyor · Bildirim gönderildi…' })
+                        : offlineNoPush
+                          ? t('call.offline', { defaultValue: 'Çevrimdışı' })
+                          : t('call.connecting')}
             </span>
           </div>
         )}

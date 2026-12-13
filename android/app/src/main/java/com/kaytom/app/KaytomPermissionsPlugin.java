@@ -481,7 +481,11 @@ public class KaytomPermissionsPlugin extends Plugin {
     public void startCallService(PluginCall call) {
         try {
             KaytomCallService.ensureChannel(getContext());
-            ContextCompat.startForegroundService(getContext(), new Intent(getContext(), KaytomCallService.class));
+            Intent intent = new Intent(getContext(), KaytomCallService.class);
+            // Görüşme yokken (FCM yapılandırılmadığında) WebSocket'i canlı tutan
+            // sessiz mod; arama sırasında normal mod kullanılır.
+            intent.putExtra(KaytomCallService.EXTRA_KEEPALIVE, call.getBoolean("keepalive", false));
+            ContextCompat.startForegroundService(getContext(), intent);
             call.resolve();
         } catch (Exception ex) {
             call.reject("call_service_failed", ex.getMessage());

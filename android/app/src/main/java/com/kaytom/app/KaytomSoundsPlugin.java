@@ -51,7 +51,10 @@ public class KaytomSoundsPlugin extends Plugin {
     public static final String KEY_MSG_CHANNEL = "message_channel_id";
     public static final String KEY_MSG_URI = "message_sound_uri";
 
-    public static final String CALL_CHANNEL_BASE = "kaytom_call_channel";
+    // KaytomCallService.CHANNEL_ID ile aynı sürümlü taban: eski sessiz kanal
+    // (kaytom_call_channel) kullanılmaz; özel ses kanalları bunun altında üretilir.
+    // Farklı olursa deleteDynamicChannels varsayılan kanalı yanlışlıkla silebilir.
+    public static final String CALL_CHANNEL_BASE = "kaytom_call_channel_v2";
     public static final String MSG_CHANNEL_BASE = "kaytom_message_channel";
 
     private static final String SUB_DIR = "custom_sounds";

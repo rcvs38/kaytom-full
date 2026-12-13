@@ -485,6 +485,8 @@
     "connected": "Verbunden",
     "connecting": "Verbindung wird hergestellt...",
     "declined": "Abgelehnt",
+    "waking": "Wird geweckt · Benachrichtigung gesendet…",
+    "offline": "Offline",
     "muted": "Stummgeschaltet",
     "accept": "Annehmen",
     "decline": "Ablehnen",

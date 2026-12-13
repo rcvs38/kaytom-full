@@ -30,6 +30,7 @@ import {
   stopCallService,
   type AudioOutputDevice,
 } from './permissions'
+import { isPushAvailable } from './pushNotifications'
 import { backendKind, supabase } from './supabase'
 import { isRelayActive, relaySignal } from './signaling'
 import {
@@ -2039,18 +2040,31 @@ export function CallProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(OWN_PHONE_EVENT, handler)
   }, [])
 
-  // Ön plan servisi YALNIZCA aktif bir görüşme (gelen/giden/çalıyor/aktif)
-  // sırasında çalışır. Eskiden giriş yapılır yapılmaz başlatılıyordu; bu da
-  // sürekli "bağlantı aktif" bildirimi, bip sesi ve yüksek pil tüketimi
-  // yaratıyordu. Bekleme (idle) durumunda uygulama arka planda sıfır pil
-  // harcar; gelen aramaları FCM push uyandırır.
+  // Ön plan servisi görüşme (gelen/giden/çalıyor/aktif) sırasında normal,
+  // görüşme yokken FCM yapılandırılmamışsa "çevrimiçi" modunda çalışır.
+  // google-services.json olmadan FCM jetonu alınamıyor; bu durumda uygulama
+  // arka plana atıldığında WebView/WebSocket askıya alınırsa gelen arama
+  // hiç ulaşmıyordu. Sessiz (ses/titreşim yok) servis, süreci ve sinyal
+  // bağlantısını canlı tutar; arama sırasında tam ekran bildirim açılır.
   useEffect(() => {
     const active = Boolean(call && call.status !== 'ended')
-    if (!me?.id || !active) {
+    if (!me?.id) {
       void stopCallService()
       return
     }
-    void startCallService()
+    if (active) {
+      void startCallService(false)
+      return
+    }
+    let cancelled = false
+    void isPushAvailable().then((available) => {
+      if (cancelled) return
+      if (available) void stopCallService()
+      else void startCallService(true)
+    })
+    return () => {
+      cancelled = true
+    }
   }, [me?.id, call?.status])
 
   useEffect(() => {

@@ -225,17 +225,30 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
             
-            // Arama kanalı zaten var mı kontrol et
-            NotificationChannel existingChannel = notificationManager.getNotificationChannel("kaytom_call_channel");
+            // Sürümlü arama kanalı: eski "kaytom_call_channel" sessiz oluşturulduğu
+            // için (kanal sesi sonradan değiştirilemez) kilitli ekranda zil
+            // çalmıyordu. Yeni kimlik her cihazda sesli kanal oluşturur.
+            final String channelId = "kaytom_call_channel_v2";
+            NotificationChannel existingChannel = notificationManager.getNotificationChannel(channelId);
+            // Eski/bozuk sessiz kanal kaldıysa silip yeniden oluştur.
+            if (existingChannel != null && existingChannel.getSound() == null) {
+                try {
+                    notificationManager.deleteNotificationChannel(channelId);
+                    existingChannel = null;
+                    Log.i(TAG, "Sessiz arama kanalı silindi, sesli kanal yeniden oluşturulacak");
+                } catch (Exception ignored) {
+                    // Silinemezse mevcut kanal korunur.
+                }
+            }
             if (existingChannel != null) {
-                Log.i(TAG, "Arama bildirim kanalı zaten mevcut");
+                Log.i(TAG, "Arama bildirim kanalı zaten mevcut (sesli)");
                 return;
             }
-            
+
             try {
                 // Yüksek öncelikli arama kanalı oluştur
                 NotificationChannel callChannel = new NotificationChannel(
-                    "kaytom_call_channel",
+                    channelId,
                     "KAYTOM Aramaları",
                     NotificationManager.IMPORTANCE_HIGH
                 );
@@ -250,15 +263,16 @@ public class MainActivity extends BridgeActivity {
                 // FULL_SCREEN_INTENT izni - ekran kapalıyken/kilitliyken tam ekran bildirim
                 callChannel.setAllowBubbles(false);
                 
-                // Varsayılan ses (opsiyonel, sistem varsayılanını kullanır)
-                // callChannel.setSound(Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/" + R.raw.call_sound), null);
-                
                 // Ses özellikleri
                 AudioAttributes audioAttributes = new AudioAttributes.Builder()
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                     .build();
-                // callChannel.setSound(Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/" + R.raw.call_sound), audioAttributes);
+                // Paketlenmiş varsayılan arama zili (Zerda) — kilitli ekranda da çalar.
+                callChannel.setSound(
+                    Uri.parse("android.resource://" + getPackageName() + "/raw/zerda"),
+                    audioAttributes
+                );
                 
                 // Bildirim önceliği
                 callChannel.setImportance(NotificationManager.IMPORTANCE_HIGH);
@@ -266,7 +280,7 @@ public class MainActivity extends BridgeActivity {
                 
                 // Kanalı oluştur
                 notificationManager.createNotificationChannel(callChannel);
-                Log.i(TAG, "Arama bildirim kanalı oluşturuldu: kaytom_call_channel");
+                Log.i(TAG, "Arama bildirim kanalı oluşturuldu: " + channelId);
                 
             } catch (Exception e) {
                 Log.e(TAG, "Arama bildirim kanalı oluşturma hatası", e);

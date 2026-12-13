@@ -69,7 +69,7 @@ import {
   type PeerTarget,
 } from './peerTargets'
 import { startDiagnosticsRecorder } from './diagnostics'
-import { PUSH_EVENT, startPushNotifications, stopPushNotifications } from './pushNotifications'
+import { PUSH_EVENT, refreshPushRegistration, startPushNotifications, stopPushNotifications } from './pushNotifications'
 import {
   contactIdentity,
   contactMatchesUser,
@@ -1230,6 +1230,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (state.me) {
         console.log('[tomkay] İnternet bağlantısı geri geldi, tomkay yeniden başlatılıyor')
         void connectTomkay()
+        // Ağ değişiminde FCM jetonunu da sessizce yeniden kaydet.
+        void refreshPushRegistration()
       }
     }
     const handleOffline = () => {

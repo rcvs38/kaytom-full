@@ -21,10 +21,18 @@ import androidx.core.app.NotificationCompat;
  * oldugunda calisir; bu yuzden kalici bir bildirim ve partial wake lock kullanir.
  */
 public class KaytomCallService extends Service {
-    public static String CHANNEL_ID = "kaytom_call_channel";
+    /**
+     * Sürümlü kanal kimliği. Eski "kaytom_call_channel" MainActivity tarafından
+     * sessiz (setSound yok) oluşturulduğu için Android kanal sesi sonradan
+     * değiştirilemiyor ve kilitli ekranda zil çalmıyordu. Yeni kimlik, cihazda
+     * bir kez sesli/vibrasyonlu kanal oluşturulmasını garanti eder.
+     */
+    public static String CHANNEL_ID = "kaytom_call_channel_v2";
     public static final String MESSAGE_CHANNEL_ID = "kaytom_message_channel";
     /** Aktif görüşme sırasında kullanılan sessiz, düşük öncelikli servis kanalı. */
     public static final String SERVICE_CHANNEL_ID = "kaytom_service_channel_v1";
+    /** Görüşme yokken WebSocket'i canlı tutan "çevrimiçi" servis modu. */
+    public static final String EXTRA_KEEPALIVE = "keepalive";
     private static final int ONGOING_NOTIFICATION_ID = 9101;
     private static final int INCOMING_NOTIFICATION_ID = 9102;
     private static final String WAKE_LOCK_TAG = "Kaytom:CallSignaling";
@@ -32,6 +40,8 @@ public class KaytomCallService extends Service {
     public static final String DEFAULT_CALL_RINGTONE_URI = "android.resource://com.kaytom.app/raw/zerda";
 
     private PowerManager.WakeLock wakeLock;
+    /** true: görüşme yok; yalnızca bildirim/sinyal bağlantısını canlı tutar. */
+    private boolean keepaliveMode;
 
     public static void ensureChannel(Context context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -125,10 +135,24 @@ public class KaytomCallService extends Service {
 
     public static Notification ongoingNotification(Context context) {
         ensureServiceChannel(context);
+        return serviceNotification(context, "Görüşme sürüyor");
+    }
+
+    /**
+     * Görüşme yokken kullanılan sessiz bildirim. FCM yapılandırılmadığında
+     * uygulama süreci/WebView'in yaşamasını sağlar; gelen arama sinyali
+     * WebSocket üzerinden ulaşıp tam ekran arama bildirimini açar.
+     */
+    public static Notification keepaliveNotification(Context context) {
+        ensureServiceChannel(context);
+        return serviceNotification(context, "Arka planda çalışıyor · aramalar hazır");
+    }
+
+    private static Notification serviceNotification(Context context, String text) {
         return new NotificationCompat.Builder(context, SERVICE_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle("KAYTOM")
-                .setContentText("Görüşme sürüyor")
+                .setContentText(text)
                 .setOngoing(true)
                 .setSilent(true)
                 .setCategory(Notification.CATEGORY_SERVICE)
@@ -178,15 +202,20 @@ public class KaytomCallService extends Service {
     public void onCreate() {
         super.onCreate();
         ensureServiceChannel(this);
-        startForeground(ONGOING_NOTIFICATION_ID, ongoingNotification(this));
-        acquireWakeLock();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         ensureServiceChannel(this);
-        startForeground(ONGOING_NOTIFICATION_ID, ongoingNotification(this));
-        acquireWakeLock();
+        keepaliveMode = intent != null && intent.getBooleanExtra(EXTRA_KEEPALIVE, false);
+        startForeground(ONGOING_NOTIFICATION_ID,
+                keepaliveMode ? keepaliveNotification(this) : ongoingNotification(this));
+        if (keepaliveMode) {
+            // Boşta pil tüketimini önle: yalnızca süreç canlı kalsın, CPU uyuyabilir.
+            releaseWakeLock();
+        } else {
+            acquireWakeLock();
+        }
         // START_STICKY, kullanıcı uygulamayı kapattıktan sonra servisi diriltiyor
         // ve pil tüketimine neden oluyordu. Görüşme bitince/aidat kapanınca
         // servis kendiliğinden yeniden başlamamalı.
