@@ -21,6 +21,7 @@ import {
 } from './tomkayCrypto'
 import { getOwnPhone } from './ownPhone'
 import { dialCodeFromPhone, phoneDigits, toE164 } from './phone'
+import { saveBackgroundRelayCredentials } from './relayServer'
 
 const SERVER_KEY = 'kaytom_tomkay_server_v1'
 const IDENTITY_PREFIX = 'kaytom_tomkay_identity_v1_'
@@ -510,6 +511,15 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
     if (selfRelayPhone) sendRelayPhoneRegister()
     startPresenceHeartbeat()
     void flushOutbound()
+    // Native arka plan servisine kimlik bilgilerini kaydet (keepalive modunda çalışacak)
+    void saveBackgroundRelayCredentials(
+      identity!.id,
+      startedPhone,
+      serverUrl,
+      btoa(String.fromCharCode(...identity!.edPub)),
+      btoa(String.fromCharCode(...identity!.xPub)),
+      true
+    )
     handlers.onReady?.(identity!)
     return
   }

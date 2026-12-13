@@ -13,6 +13,8 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import android.content.Intent;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -126,6 +128,22 @@ public class KaytomRelayPlugin extends Plugin {
     @PluginMethod
     public void info(PluginCall call) {
         call.resolve(info());
+    }
+
+    @PluginMethod
+    public void saveBackgroundCredentials(PluginCall call) {
+        String userId = call.getString("userId");
+        String phone = call.getString("phone");
+        String relayUrl = call.getString("relayUrl");
+        String edPub = call.getString("edPub");
+        String xPub = call.getString("xPub");
+        Boolean keepalive = call.getBoolean("keepalive", false);
+        if (userId == null || phone == null || relayUrl == null || edPub == null || xPub == null) {
+            call.reject("Missing required parameters");
+            return;
+        }
+        KaytomBackgroundRelayService.saveCredentialsAndConnect(getContext(), userId, phone, relayUrl, edPub, xPub, keepalive);
+        call.resolve();
     }
 
     private JSObject info() {

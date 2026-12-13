@@ -14,6 +14,7 @@ interface KaytomRelayPlugin {
   start(): Promise<RelayInfo>
   stop(): Promise<void>
   info(): Promise<RelayInfo>
+  saveBackgroundCredentials(options: { userId: string; phone: string; relayUrl: string; edPub: string; xPub: string; keepalive: boolean }): Promise<void>
 }
 
 const nativeRelay = registerPlugin<KaytomRelayPlugin>('KaytomRelay')
@@ -46,4 +47,21 @@ export async function stopAndroidRelay(): Promise<void> {
   }
   started = false
   lastInfo = null
+}
+
+/** Tomkay kimlik bilgilerini native arka plan servisine kaydeder. */
+export async function saveBackgroundRelayCredentials(
+  userId: string,
+  phone: string,
+  relayUrl: string,
+  edPub: string,
+  xPub: string,
+  keepalive: boolean
+): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  try {
+    await nativeRelay.saveBackgroundCredentials({ userId, phone, relayUrl, edPub, xPub, keepalive })
+  } catch {
+    /* native eklenti yok veya hata */
+  }
 }
