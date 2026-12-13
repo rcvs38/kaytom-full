@@ -1818,11 +1818,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
             },
           }
 
-          // 1) Tomkay şifreli zarf rölesi: telefon varsa önce sunucudan gerçek Tomkay kimliğini çöz.
+          // 1) Tomkay şifreli zarf rölesi: yalnızca geçerli telefon numaralı hedefler için Tomkay ID çöz.
+          // Supabase userId (user_...) Tomkay'de anlamlı değildir; telefon numarasından deterministik
+          // Tomkay kimliği türetilir. Telefonu olmayan hedefler Tomkay üzerinden GİDERMEZ (MQTT/local kalır).
           const tomkayTargets = Array.from(
             new Set(
               targets
-                .map((item) => canonicalPhone(item.phone) || item.phone || item.userId)
+                .map((item) => {
+                  const canonical = canonicalPhone(item.phone)
+                  return phoneDigits(canonical).length >= 7 ? canonical : ''
+                })
                 .filter((id): id is string => Boolean(id)),
             ),
           )

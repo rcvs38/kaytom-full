@@ -1196,7 +1196,20 @@ async function flushOutbound(): Promise<void> {
  * ya da alıcı kaydı gelince FCM ipucuyla birlikte yeniden denenir.
  */
 export async function sendTomkayPayload(toIds: string[], payload: unknown, hint?: TomkayPushHint): Promise<number> {
-  const ids = Array.from(new Set((toIds ?? []).map((id) => normalizeTomkayTarget(id)).filter(Boolean)))
+  const rawIds = Array.from(new Set((toIds ?? []).map((id) => normalizeTomkayTarget(id)).filter(Boolean)))
+  // Güvenlik: sadece telefon benzeri hedefler veya 24+ hex karakterli Tomkay ID'leri geçir.
+  // Supabase userId (user_...) gibi bilinmeyen formatlar sessizce atılır.
+  const isTomkayId = (v: string) => /^[a-f0-9]{24,}$/i.test(v)
+  const ids = rawIds.filter((id) => isPhoneLike(id) || isTomkayId(id))
+  if (ids.length !== rawIds.length) {
+    const dropped = rawIds.filter((id) => !isPhoneLike(id) && !isTomkayId(id))
+    emitDiagnostic('TOMKAY_SEND', {
+      step: 'filter',
+      dropped: dropped.join(','),
+      kept: ids.join(','),
+      hint: hint?.kind ?? '',
+    })
+  }
   if (ids.length === 0) return 0
   const entry: QueuedSend = { toIds: ids, payload, hint, attempts: 0 }
   if (!identity || status !== 'online' || socket?.readyState !== WebSocket.OPEN) {

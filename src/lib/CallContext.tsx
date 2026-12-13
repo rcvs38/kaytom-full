@@ -435,15 +435,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
     void (async () => {
       try {
         // Once telefonla sunucudan gercek kayitli kullaniciyi coz (hash ID'ye guvenme).
+        // Tomkay sadece telefon tabanlı kimlikleri anlar; Supabase userId (user_...) gönderilmez.
         let resolvedId = ''
+        const targets: string[] = []
         if (phone) {
           const peers = await lookupTomkayPeers([phone])
           const match = peers.find((p) => samePhone(p.phone ?? '', phone)) ?? peers[0]
           resolvedId = match?.id ?? ''
+          if (resolvedId) targets.push(resolvedId)
+          targets.push(phone)
           if (resolvedId && phone) phoneByPeerRef.current.set(receiverId || resolvedId, phone)
         }
-        if (!resolvedId && fallbackId && !/^\+?[0-9\s().-]{7,}$/.test(fallbackId)) resolvedId = fallbackId
-        const targets = Array.from(new Set([resolvedId, phone, fallbackId].filter(Boolean)))
+        // fallbackId (Supabase userId) Tomkay hedeflerine EKLENMEZ; sadece MQTT/local için kullanılır.
+        if (targets.length === 0) return
         recordDiagnostic('system', {
           event: 'CALL_INVITE',
           phase: 'signal',
