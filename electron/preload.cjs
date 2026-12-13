@@ -12,6 +12,15 @@ contextBridge.exposeInMainWorld('kaytomSecure', {
   setContentProtection: (enabled) => ipcRenderer.invoke('kaytom:privacy:set', enabled),
 })
 
+contextBridge.exposeInMainWorld('kaytomMediaDisk', {
+  ensureFolders: () => ipcRenderer.invoke('kaytom:media:ensureFolders'),
+  saveMedia: (options) => ipcRenderer.invoke('kaytom:media:save', options),
+  streamChunk: (options) => ipcRenderer.invoke('kaytom:media:streamChunk', options),
+  commitStream: (options) => ipcRenderer.invoke('kaytom:media:commitStream', options),
+  cancelStream: (options) => ipcRenderer.invoke('kaytom:media:cancelStream', options),
+  openUri: (options) => ipcRenderer.invoke('kaytom:media:openUri', options),
+})
+
 contextBridge.exposeInMainWorld('kaytomRelay', {
   info: () => ipcRenderer.invoke('kaytom:relay:info'),
 })

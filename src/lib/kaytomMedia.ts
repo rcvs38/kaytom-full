@@ -8,10 +8,10 @@
  */
 import { Capacitor, registerPlugin } from '@capacitor/core'
 
-export type KaytomFolder = 'images' | 'videos' | 'documents' | 'screenshots'
+export type KaytomFolder = 'images' | 'videos' | 'documents' | 'screenshots' | 'data'
 
 interface KaytomMediaPluginDef {
-  ensureFolders(): Promise<{ ok: boolean }>
+  ensureFolders(): Promise<{ ok: boolean; base?: string }>
   saveMedia(options: {
     name: string
     mime: string
@@ -29,14 +29,26 @@ interface KaytomMediaPluginDef {
   openUri(options: { uri: string; mime: string }): Promise<void>
 }
 
+/** Electron ön yükleme köprüsü (Windows: Documents\\KAYTOM). */
+function desktopMediaBridge(): KaytomMediaPluginDef | null {
+  try {
+    const bridge = (window as unknown as { kaytomMediaDisk?: KaytomMediaPluginDef }).kaytomMediaDisk
+    return bridge ?? null
+  } catch {
+    return null
+  }
+}
+
 const plugin = /* @__PURE__ */ () => {
+  const desktop = desktopMediaBridge()
+  if (desktop) return desktop
   try {
     return registerPlugin<KaytomMediaPluginDef>('KaytomMedia', {
       web: () => {
         throw new Error('kaytom-media-only-native')
       },
       electron: () => {
-        throw new Error('kaytom-media-only-native')
+        throw new Error('kaytom-media-desktop-bridge')
       },
     })
   } catch {
@@ -45,7 +57,7 @@ const plugin = /* @__PURE__ */ () => {
 }
 
 export function kaytomMediaSupported(): boolean {
-  return Capacitor.isNativePlatform()
+  return Capacitor.isNativePlatform() || desktopMediaBridge() !== null
 }
 
 /** Mesaj türüne göre KAYTOM klasörünü seçer; ekran görüntüsü adı olanlar ayrı klasöre gider. */

@@ -176,11 +176,10 @@ export function clearUpdateSeen(): void {
  * 
  * Karşılaştırma sırası:
  * 1. Önce semver (major.minor.patch): sunucu sürümü > kurulu sürüm → güncelleme var.
- * 2. Aynı semverde (1.0.10 == 1.0.10): yalnızca buildCode aynı ölçekteyse
- *    (sunucu buildCode > yerel deriveBuildCode) devreye girer. Bu, aynı sürümün
- *    yeniden basımında (re-publish) "yeni sürüm" uyarısı vermesini sağlar,
- *    fakat sunucunun buildCode ölçeği (10015) yerel versionCode (10) ile
- *    karıştırılarak yanlış uyarı vermesini engeller.
+ * 2. Aynı semverde (1.0.10 == 1.0.10): buildCode KARŞILAŞTIRMA YAPILMAZ.
+ *    Sunucu farklı ölçekte buildCode üretebiliyor (örn. 10015 vs yerel 10013),
+ *    bu yüzden semver eşitse buildCode karşılaştırması yanlış uyarı verir.
+ *    Aynı sürümün yeniden basımı için sunucu SEMVER'i artırmalı (1.0.10.1 veya 1.0.11).
  * 3. Zorunlu **değilse** ve bu sürüm daha önce "Daha Sonra" ile kapatılmışsa → gösterme.
  */
 export function shouldShowUpdate(info: AppUpdateInfo | null, myVersion: string, mandatory = false): boolean {
@@ -189,8 +188,8 @@ export function shouldShowUpdate(info: AppUpdateInfo | null, myVersion: string, 
   if (mandatory) {
     // 1) Semver önce: major.minor.patch daha yeni mi?
     if (semverGt(info.version, myVersion)) return true
-    // 2) Aynı semverse: buildCode karşılaştırması (aynı ölçekteyse geçerli)
-    if (info.version === myVersion && info.buildCode > deriveBuildCode(myVersion)) return true
+    // 2) Aynı semverse: buildCode KARŞILAŞTIRMA YAPILMAZ (farklı ölçek riski)
+    // Sunucu aynı sürümü tekrar yayınlarsa semver patch/minor artırmalıdır.
     return false
   }
   // Zorunlu değilse: daha önce görüldüyse gösterme
@@ -200,8 +199,7 @@ export function shouldShowUpdate(info: AppUpdateInfo | null, myVersion: string, 
   }
   // 1) Semver önce: major.minor.patch daha yeni mi?
   if (semverGt(info.version, myVersion)) return true
-  // 2) Aynı semverse: buildCode karşılaştırması (aynı ölçekteyse geçerli)
-  if (info.version === myVersion && info.buildCode > deriveBuildCode(myVersion)) return true
+  // 2) Aynı semverse: buildCode KARŞILAŞTIRMA YAPILMAZ
   return false
 }
 

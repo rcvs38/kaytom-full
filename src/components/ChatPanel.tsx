@@ -36,7 +36,7 @@ interface Props {
 
 export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
   const { t, i18n } = useTranslation()
-  const { me, users, setActiveId, settings, isBlocked, setDisappearing } = useApp()
+  const { me, users, setActiveId, settings, isBlocked, setDisappearing, getPeerStatus, refreshPeerPresence } = useApp()
   const { startCall } = useCall()
   const prefs = useChatPrefs()
   const kxPrefs = useKxPrefs()
@@ -77,7 +77,8 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
     setSearchOpen(false)
     setDrawerOpen(false)
     setLanguageOpen(false)
-  }, [conversation?.id])
+    if (conversation?.id) void refreshPeerPresence()
+  }, [conversation?.id, refreshPeerPresence])
 
   // Android geri tuşu: önce açık medya önizlemesi, çekmece, dil/açık katmanlar
   // kapanır; hiçbiri yoksa App seviyesi sohbet listesine döner.
@@ -147,18 +148,26 @@ export function ChatPanel({ conversation, onBack, onEditGroup }: Props) {
       )
     }
     if (conversation.isGroup) return t('chat.membersCount', { count: conversation.memberIds.length })
+    const peerTarget = other?.id ?? conversation.memberIds.find((id) => id !== me?.id) ?? ''
+    const peerStatus = getPeerStatus(peerTarget)
+    const presenceState = peerStatus.state
     // Karşı tarafın gizlilik tercihleri (Hiçkimse) çevrimiçi/son görülme bilgisini gizler.
-    if (other && other.isOnline && canSeePeer(other.phone, 'online')) return t('status.online')
-    // Eğer online değil ama pushReady ise (Arka Plan Aktif) onu göster
-    if (other && other.pushReady && !other.isOnline) return t('status.available')
-    if (other && !other.registered) return t('status.unregistered')
-    if (!canSeePeer(other?.phone, 'lastSeen')) return ''
-    if (!other?.lastSeen) return t('status.offline')
-    const minutes = Math.round((Date.now() - new Date(other.lastSeen).getTime()) / 60_000)
+    if (presenceState === 'online') {
+      return canSeePeer(other?.phone ?? peerTarget, 'online') ? t('status.online') : ''
+    }
+    if (presenceState === 'background') return t('status.available')
+    // Yalnızca sunucu kesin olarak "kayıtsız" dediyse göster; presence
+    // gelmeden yanlış "Kayıtlı değil" metni asla görünmez.
+    if (presenceState === 'unregistered') return t('status.unregistered')
+    if (!canSeePeer(other?.phone ?? peerTarget, 'lastSeen')) return ''
+    const lastSeen = peerStatus.lastSeen ?? (other?.lastSeen ? new Date(other.lastSeen).getTime() : 0)
+    if (presenceState !== 'offline' && !lastSeen) return ''
+    if (!lastSeen) return t('status.offline')
+    const minutes = Math.max(0, Math.round((Date.now() - lastSeen) / 60_000))
     if (minutes < 1) return t('common.justNow')
     if (minutes < 60) return t('status.lastSeenMinutes', { count: minutes })
     if (minutes < 1440) return t('status.lastSeenHours', { count: Math.floor(minutes / 60) })
-    return t('status.lastSeenDate', { date: formatDate(other.lastSeen, i18n.language) })
+    return t('status.lastSeenDate', { date: formatDate(new Date(lastSeen).toISOString(), i18n.language) })
   }
 
   let previousDay = ''

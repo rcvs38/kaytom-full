@@ -107,7 +107,7 @@ function normalizeMode(value) {
 }
 
 function start(port, dbFile) {
-  let db = { users: {}, queue: {}, fcm: {}, phoneToId: {}, vip: {}, adminKey: '', ownerPhone: '', license: {}, banned: {}, devices: {}, phones: {}, broadcast: null };
+  let db = { users: {}, queue: {}, fcm: {}, phoneToId: {}, vip: {}, adminKey: '', ownerPhone: '', license: {}, banned: {}, devices: {}, phones: {}, presence: {}, broadcast: null };
   try { db = JSON.parse(fs.readFileSync(dbFile, 'utf8')); } catch {}
   db.fcm ||= {};
   db.phoneToId ||= {};
@@ -115,6 +115,7 @@ function start(port, dbFile) {
   db.banned ||= {};
   db.devices ||= {};
   db.phones ||= {};
+  db.presence ||= {};
   db.license ||= {};
   db.license.mode = normalizeMode(db.license.mode);
   if (!db.license.updatedAt) db.license.updatedAt = 0;
@@ -195,12 +196,41 @@ function start(port, dbFile) {
   const anyOnline = (id) => aliveSockets(id).length > 0;
   /** FCM jetonu kayıtlıysa cihaz uygulama kapalıyken bile uyandırılabilir. */
   const isPushReady = (id) => Boolean(id && db.fcm && db.fcm[id]);
-  const presenceItem = (id) => ({
-    id,
-    online: anyOnline(id),
-    registered: Boolean(db.users && db.users[id]),
-    pushReady: isPushReady(id),
-  });
+  /** Son 24 saatte bağlanmış (ya da push jetonu olan) çevrimdışı kullanıcı. */
+  const BACKGROUND_READY_MS = 24 * 3600 * 1000;
+  const lastSeenFor = (id) => Number((db.presence[id] && db.presence[id].lastSeen) || (db.users[id] && db.users[id].lastSeen) || 0);
+  /**
+   * Dört durumlu presence modeli:
+   *   online       → uygulaması açık ve soket bağlı (yeşil)
+   *   background   → çevrimdışı ama FCM ile uyandırılabilir ya da son 24 saatte görüldü (mavi)
+   *   offline      → kayıtlı, uzun süredir görülmedi (gri + son görülme)
+   *   unregistered → KAYTOM yüklü/kayıtlı değil (davet)
+   */
+  const presenceItem = (id) => {
+    const registered = Boolean(db.users && db.users[id]);
+    const onlineNow = anyOnline(id);
+    const lastSeen = lastSeenFor(id);
+    const backgroundReady = Boolean(
+      registered && !onlineNow && (isPushReady(id) || (lastSeen > 0 && Date.now() - lastSeen < BACKGROUND_READY_MS)),
+    );
+    const state = !registered ? 'unregistered' : onlineNow ? 'online' : backgroundReady ? 'background' : 'offline';
+    return {
+      id,
+      phone: db.users[id]?.phone,
+      online: onlineNow,
+      registered,
+      pushReady: isPushReady(id),
+      backgroundReady,
+      lastSeen,
+      state,
+    };
+  };
+  /** Bağlantı/heartbeat anında son görülme zamanını günceller. */
+  const touchPresence = (id) => {
+    if (!id || !db.users[id]) return;
+    db.presence[id] = { ...(db.presence[id] || {}), lastSeen: Date.now() };
+    dirty = true;
+  };
   const notify = (id, on) => {
     const list = [{ ...presenceItem(id), online: Boolean(on) }];
     for (const w of watchers.get(id) || []) send(w, { t: 'presence', list });
@@ -347,6 +377,42 @@ function start(port, dbFile) {
           return reply(status, { ok: false, error: result.error, detail: result.detail });
         }
         reply(200, { ok: true, update: result.update, broadcast: result.broadcast });
+      })();
+      return;
+    }
+
+    // Toplu presence sorgusu: kişi listesi açılınca telefon numaralarının
+    // dört durumlu erişilebilirliğini tek istekle döner. Şifreli içerik
+    // taşımaz; yalnızca kayıt/çevrimiçi/arka plan/son görülme bilgisidir.
+    if (q.method === 'POST' && q.url === '/api/presence/check') {
+      void (async () => {
+        const body = await readBody(q, 64 * 1024);
+        if (!body) return reply(400, { ok: false, error: 'bad_request' });
+        const rawPhones = Array.isArray(body.phones) ? body.phones.slice(0, 500) : [];
+        const rawIds = Array.isArray(body.ids) ? body.ids.slice(0, 500) : [];
+        const byPhone = (phone) => {
+          const normalized = normalizePhoneNumber(String(phone || ''));
+          if (!normalized) return { phone: String(phone || ''), registered: false, state: 'unregistered' };
+          let id = findUserIdByPhone(normalized);
+          if (!id) {
+            // Telefon eşleme tablosu henüz yazılmamış olabilir; kayıtlı
+            // kullanıcıların telefon alanını normalize ederek tara.
+            for (const [userId, user] of Object.entries(db.users)) {
+              if (user && normalizePhoneNumber(String(user.phone || '')) === normalized) { id = userId; break; }
+            }
+          }
+          if (!id || !db.users[id]) {
+            return { phone: normalized, id: '', registered: false, online: false, pushReady: false, backgroundReady: false, lastSeen: 0, state: 'unregistered' };
+          }
+          return { phone: normalized, ...presenceItem(id) };
+        };
+        const presence = [
+          ...rawPhones.filter((value) => typeof value === 'string' && value.trim()).map(byPhone),
+          ...rawIds
+            .filter((value) => typeof value === 'string' && value.trim())
+            .map((id) => presenceItem(id)),
+        ];
+        return reply(200, { ok: true, presence, checkedAt: Date.now() });
       })();
       return;
     }
@@ -642,6 +708,7 @@ function start(port, dbFile) {
         let set = online.get(m.id);
         if (!set) { set = new Set(); online.set(m.id, set); }
         set.add(ws);
+        touchPresence(m.id);
         const q = db.queue[m.id] || [];
         send(ws, { t: 'ready', queued: q.length });
         for (const it of q) send(ws, { t: 'msg', ...it });
@@ -649,6 +716,13 @@ function start(port, dbFile) {
         return notify(m.id, true);
       }
       if (!ws.id) return err('not_authenticated');
+
+      // Uygulama açıkken periyodik "buradayım" sinyali: son görülme ve
+      // arka plan hazır durumu bu damgadan beslenir.
+      if (m.t === 'heartbeat') {
+        touchPresence(ws.id);
+        return send(ws, { t: 'pong', at: Date.now(), r: m.r });
+      }
 
       if (m.t === 'lookup') {
         // 'id' alanı ID veya telefon numarası olabilir
@@ -660,21 +734,33 @@ function start(port, dbFile) {
           if (foundId) {
             lookupId = foundId;
           } else {
-            // Kullanıcı bulunamadı
-            return send(ws, { t: 'user', id: m.id, error: 'not_found', r: m.r });
+            // Kullanıcı bulunamadı: numara KAYTOM yüklü değil. Durum bilgisi
+            // yine döner ki istemci "kayıtlı değil" kararını kesinleştirsin.
+            return send(ws, {
+              t: 'user',
+              id: m.id,
+              phone: normalizePhoneNumber(m.id),
+              registered: false,
+              online: false,
+              pushReady: false,
+              backgroundReady: false,
+              lastSeen: 0,
+              state: 'unregistered',
+              error: 'not_found',
+              r: m.r
+            });
           }
         }
 
         const u = db.users[lookupId];
         return send(ws, {
           t: 'user',
+          ...presenceItem(lookupId),
           id: lookupId,
           edPub: u?.edPub,
           xPub: u?.xPub,
           phone: u?.phone,
-          online: anyOnline(lookupId),
-          registered: Boolean(u),
-          pushReady: isPushReady(lookupId),
+          error: u ? undefined : 'not_found',
           originalLookup: m.id !== lookupId ? m.id : undefined,
           r: m.r
         });
@@ -687,16 +773,15 @@ function start(port, dbFile) {
           const u = db.users[id];
           if (!u || resolved.has(id)) return;
           resolved.set(id, {
+            ...presenceItem(id),
             id,
             edPub: u.edPub,
             xPub: u.xPub,
             phone: u.phone,
-            online: anyOnline(id),
-            registered: true,
-            pushReady: isPushReady(id),
             ...(original && original !== id ? { originalLookup: original } : {}),
           });
         };
+        const missingPhones = [];
         for (const raw of rawIds) {
           if (typeof raw !== 'string' || !raw) continue;
           let id = raw;
@@ -709,8 +794,9 @@ function start(port, dbFile) {
           if (typeof raw !== 'string' || !raw) continue;
           const id = findUserIdByPhone(raw);
           if (id) addUser(id, raw);
+          else missingPhones.push(normalizePhoneNumber(raw) || raw);
         }
-        return send(ws, { t: 'users', users: [...resolved.values()], r: m.r });
+        return send(ws, { t: 'users', users: [...resolved.values()], missingPhones, r: m.r });
       }
       if (m.t === 'watch' && Array.isArray(m.ids)) {
         const ids = m.ids.slice(0, 500);
@@ -720,6 +806,7 @@ function start(port, dbFile) {
       if (m.t === 'fcm') {
         if (typeof m.token !== 'string' || m.token.length < 20 || m.token.length > 512) return err('bad_request');
         db.fcm[ws.id] = m.token; dirty = true;
+        touchPresence(ws.id);
         diagRecord('fcm_register', { id: ws.id, token: maskToken(m.token) });
         // Jeton yeni kaydedildiyse bu kullanıcıyı izleyenlere "ulaşılabilir"
         // durumunu anında yayınla; çevrimdışı olsa da arka planda uyandırılabilir.
@@ -774,6 +861,8 @@ function start(port, dbFile) {
 
             console.log('[tomkay] phone mapping added: ' + normalized + ' -> ' + ws.id);
             diagRecord('phone_register', { id: ws.id, phone: normalized, deviceId: String(m.deviceId || '').slice(0, 60), platform: m.platform || 'unknown' });
+            touchPresence(ws.id);
+            notify(ws.id, anyOnline(ws.id));
             return send(ws, { t: 'phone-registered', phone: normalized, vip: isVip(normalized), r: m.r });
           }
         }
@@ -1062,7 +1151,9 @@ function start(port, dbFile) {
         const set = online.get(ws.id);
         if (set) {
           set.delete(ws);
+          touchPresence(ws.id);
           if (set.size === 0) { online.delete(ws.id); notify(ws.id, false); }
+          else notify(ws.id, true);
         }
       }
       console.log('[tomkay] close id=' + (ws.id || '-') + ' code=' + code + ' reason=' + String(reason || '').slice(0, 80)

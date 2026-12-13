@@ -17,6 +17,8 @@ export type CallKind = 'audio' | 'video'
 export type CallStatus = 'incoming' | 'outgoing' | 'ringing' | 'active' | 'ended'
 
 /** Bir kişinin gerçek zamanlı erişilebilirlik durumu (Tomkay presence). */
+export type PeerState = 'online' | 'background' | 'offline' | 'unregistered'
+
 export interface PeerStatus {
   /** Tomkay sunucusunda kayıtlı kullanıcı. */
   registered: boolean
@@ -24,6 +26,12 @@ export interface PeerStatus {
   online: boolean
   /** FCM jetonu var: uygulama kapalıyken bile bildirimle ulaşılabilir. */
   pushReady: boolean
+  /** Push ya da son 24 saatte görülme: arka planda hazır. */
+  backgroundReady?: boolean
+  /** Son görülme zamanı (epoch ms; 0 = bilinmiyor). */
+  lastSeen?: number
+  /** Dört durumlu özet; eski kayıtlarla uyum için opsiyonel. */
+  state?: PeerState
   updatedAt: number
 }
 

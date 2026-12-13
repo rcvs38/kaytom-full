@@ -26,7 +26,7 @@ function contactTitle(contact: Contact): string {
 
 export function ContactsPanel({ open, onClose, embedded = false }: Props) {
   const { t } = useTranslation()
-  const { contacts, addContact, retryContactsImport, contactsPermissionDenied, checkContactsPermission, removeContact, startChatWithContact, setActiveId, isBlocked, toggleBlock, getPeerStatus } = useApp()
+  const { contacts, addContact, retryContactsImport, contactsPermissionDenied, checkContactsPermission, removeContact, startChatWithContact, setActiveId, isBlocked, toggleBlock, getPeerStatus, refreshPeerPresence } = useApp()
   const { startDirectCall } = useCall()
   const { show } = useToast()
   const [query, setQuery] = useState('')
@@ -49,7 +49,8 @@ export function ContactsPanel({ open, onClose, embedded = false }: Props) {
 
   useEffect(() => {
     if (!open) setSelectedId(null)
-  }, [open])
+    else void refreshPeerPresence()
+  }, [open, refreshPeerPresence])
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase()
@@ -294,7 +295,17 @@ export function ContactsPanel({ open, onClose, embedded = false }: Props) {
               const blocked = isBlocked(contact.id) || Boolean(contact.userId && isBlocked(contact.userId))
               const target = contact.userId && isBlocked(contact.userId) ? contact.userId : contact.id
               const isSelected = selectedId === contact.id
-              const peerStatus = contact.userId ? getPeerStatus(contact.userId) : { registered: false, online: false, pushReady: false, updatedAt: 0 }
+              const peerStatus = getPeerStatus(contact.userId || contact.phone)
+              const presenceState = peerStatus.state
+              const lastSeenText = () => {
+                const at = peerStatus.lastSeen ?? 0
+                if (!at) return t('status.offline')
+                const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000))
+                if (minutes < 1) return t('common.justNow')
+                if (minutes < 60) return t('status.lastSeenMinutes', { count: minutes })
+                if (minutes < 1440) return t('status.lastSeenHours', { count: Math.floor(minutes / 60) })
+                return t('status.lastSeenDate', { date: new Date(at).toLocaleDateString() })
+              }
               return (
                 <div key={contact.id} className="flex flex-wrap items-center gap-2 rounded-xl px-2 py-2 transition hover:bg-hoverbg">
                   <Avatar src={contact.avatarUrl} name={title} size="md" />
@@ -308,20 +319,22 @@ export function ContactsPanel({ open, onClose, embedded = false }: Props) {
                     <span className="block truncate text-sm font-semibold">{title}</span>
                     <span className="block truncate text-xs text-muted">{secondary}</span>
                     <span className="block flex items-center gap-1 text-[10px] mt-0.5">
-                      {!peerStatus.registered ? (
+                      {!presenceState ? (
+                        <span className="text-muted" title={t('status.offline')}>—</span>
+                      ) : presenceState === 'unregistered' ? (
                         <span className="text-muted" title={t('status.unregistered')}>{t('status.unregistered')}</span>
-                      ) : peerStatus.pushReady && !peerStatus.online ? (
+                      ) : presenceState === 'background' ? (
                         <>
                           <span className="h-1.5 w-1.5 rounded-full border-[2px] border-cyan-400 bg-transparent shrink-0" title={t('status.available')} />
                           <span className="text-cyan-500" title={t('status.available')}>{t('status.available')}</span>
                         </>
-                      ) : peerStatus.online ? (
+                      ) : presenceState === 'online' ? (
                         <>
                           <span className="h-2 w-2 rounded-full bg-[#22C55E] shrink-0 ring-1 ring-white" title={t('status.online')} />
                           <span className="text-[#22C55E]" title={t('status.online')}>{t('status.online')}</span>
                         </>
                       ) : (
-                        <span className="text-muted" title={t('status.offline')}>{t('status.offline')}</span>
+                        <span className="text-muted" title={lastSeenText()}>{lastSeenText()}</span>
                       )}
                     </span>
                   </button>

@@ -33,6 +33,7 @@ export function GroupDrawer({ open, onClose, conversation, admin, onEdit, onLeav
     isBlocked,
     toggleBlock,
     deleteChatContact,
+    getPeerStatus,
   } = useApp()
   const { startCall } = useCall()
   const { show } = useToast()
@@ -99,14 +100,20 @@ export function GroupDrawer({ open, onClose, conversation, admin, onEdit, onLeav
 
   const presenceText = () => {
     if (!peer) return ''
-    if (peer.isOnline && canSeePeer(peer.phone, 'online')) return t('status.online')
+    const status = getPeerStatus(peer.id || peer.phone)
+    const state = status.state
+    if (!state) return ''
+    if (state === 'online') return canSeePeer(peer.phone, 'online') ? t('status.online') : ''
+    if (state === 'background') return t('status.available')
+    if (state === 'unregistered') return t('status.unregistered')
     if (!canSeePeer(peer.phone, 'lastSeen')) return ''
-    if (!peer.lastSeen) return t('status.offline')
-    const minutes = Math.round((Date.now() - new Date(peer.lastSeen).getTime()) / 60_000)
+    const at = status.lastSeen || (peer.lastSeen ? new Date(peer.lastSeen).getTime() : 0)
+    if (!at) return t('status.offline')
+    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000))
     if (minutes < 1) return t('common.justNow')
     if (minutes < 60) return t('status.lastSeenMinutes', { count: minutes })
     if (minutes < 1440) return t('status.lastSeenHours', { count: Math.floor(minutes / 60) })
-    return t('status.lastSeenDate', { date: peer.lastSeen })
+    return t('status.lastSeenDate', { date: new Date(at).toLocaleDateString() })
   }
 
   return (

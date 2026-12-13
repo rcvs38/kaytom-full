@@ -45,6 +45,7 @@ import { showMessageNotification } from './notifications'
 import { startSignaling, stopSignaling, updateSignalingIdentity, type RelayPeer } from './signaling'
 import {
   defaultTomkayServerUrl,
+  checkTomkayPresence,
   getActiveTomkayIdentity,
   getStoredTomkayServerUrl,
   lookupTomkayPeers,
@@ -57,6 +58,7 @@ import {
   tomkayIdFor,
   watchTomkayPeers,
   type TomkayIncoming,
+  type TomkayPresenceEntry,
   type TomkayStatus,
 } from './tomkayRelay'
 import { tomkaySecurityCode } from './tomkayCrypto'
@@ -253,6 +255,8 @@ export interface AppContextValue extends AppState {
   setTomkayServer: (url: string) => Promise<void>
   tomkaySecurityCodeFor: (phone: string) => Promise<string>
   getPeerStatus: (target: string) => PeerStatus
+  /** Kişi listesi/sohbet açılışında toplu presence tazelemesi. */
+  refreshPeerPresence: () => Promise<void>
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
@@ -959,6 +963,183 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [ownPhone, scheduleRefresh],
   )
 
+  /**
+   * Sunucudan gelen dört durumlu presence kayıtlarını kullanıcı, kişi ve
+   * peerStatus haritalarına uygular. Eşleşen rehber kişisi kayıtlıysa
+   * `userId` güncellenir; böylece sohbette yanlış "Kayıtlı değil" görünmez.
+   */
+  const applyPresenceEntries = useCallback(
+    (entries: TomkayPresenceEntry[]) => {
+      if (!Array.isArray(entries) || entries.length === 0) return
+      const current = stateRef.current
+      const digits = (value: string) => phoneDigits(String(value ?? ''))
+      const normalized = entries
+        .map((entry) => {
+          const registered = Boolean(entry.registered)
+          const online = typeof entry.online === 'boolean' ? entry.online : entry.state === 'online'
+          const pushReady = Boolean(entry.pushReady)
+          const backgroundReady =
+            typeof entry.backgroundReady === 'boolean' ? entry.backgroundReady : entry.state === 'background'
+          const state =
+            entry.state ??
+            (!registered ? 'unregistered' : online ? 'online' : backgroundReady ? 'background' : 'offline')
+          return {
+            id: entry.id ? String(entry.id) : '',
+            phone: entry.phone ? String(entry.phone) : '',
+            registered,
+            online,
+            pushReady,
+            backgroundReady,
+            lastSeen: typeof entry.lastSeen === 'number' ? entry.lastSeen : 0,
+            state,
+          }
+        })
+        .filter((entry) => entry.id || entry.phone)
+
+      const entryById = new Map<string, (typeof normalized)[number]>()
+      const entryByPhone = new Map<string, (typeof normalized)[number]>()
+      normalized.forEach((entry) => {
+        if (entry.id) {
+          entryById.set(entry.id, entry)
+          const mappedUserId = tomkayIdToUserRef.current.get(entry.id)
+          if (mappedUserId) entryById.set(mappedUserId, entry)
+        }
+        if (entry.phone) {
+          entryByPhone.set(digits(entry.phone), entry)
+          const canonical = canonicalPeerPhone(entry.phone)
+          if (canonical) entryByPhone.set(digits(canonical), entry)
+        }
+      })
+      const findEntry = (userId?: string, phone?: string) => {
+        if (userId && entryById.has(userId)) return entryById.get(userId)
+        if (phone && digits(phone)) {
+          const byPhone = entryByPhone.get(digits(phone))
+          if (byPhone) return byPhone
+        }
+        return undefined
+      }
+
+      let changed = false
+      const applyUser = (user: AppUser): AppUser => {
+        const entry = findEntry(user.id, user.phone)
+        if (!entry) return user
+        const nextLastSeen = entry.lastSeen > 0 ? new Date(entry.lastSeen).toISOString() : user.lastSeen
+        const next: AppUser = {
+          ...user,
+          isOnline: entry.online,
+          registered: entry.registered,
+          pushReady: entry.pushReady,
+          lastSeen: nextLastSeen,
+        }
+        if (
+          next.isOnline !== user.isOnline ||
+          next.registered !== user.registered ||
+          next.pushReady !== user.pushReady ||
+          next.lastSeen !== user.lastSeen
+        ) {
+          changed = true
+        }
+        return next
+      }
+      const users = current.users.map(applyUser)
+      const directory = current.directory.map(applyUser)
+
+      const linkedContacts: Array<{ id: string; userId: string }> = []
+      const contacts = current.contacts.map((contact) => {
+        const matchedUser =
+          (contact.userId ? current.users.find((user) => user.id === contact.userId) : undefined) ??
+          (contact.phone
+            ? current.users.find((user) => user.phone && phoneMatches(contact.phone, user.phone))
+            : undefined)
+        const entry = findEntry(matchedUser?.id ?? contact.userId, contact.phone)
+        if (!entry) return contact
+        let userId = matchedUser?.id ?? contact.userId
+        if (!userId && entry.registered && entry.id) {
+          userId = tomkayIdToUserRef.current.get(entry.id)
+        }
+        if (userId && userId !== contact.userId) {
+          linkedContacts.push({ id: contact.id, userId })
+          changed = true
+          return { ...contact, userId }
+        }
+        return contact
+      })
+
+      const peerStatus = { ...current.peerStatus }
+      const writeStatus = (key: string, entry: (typeof normalized)[number]) => {
+        if (!key) return
+        const previous = peerStatus[key]
+        const next: PeerStatus = {
+          registered: entry.registered,
+          online: entry.online,
+          pushReady: entry.pushReady,
+          backgroundReady: entry.backgroundReady,
+          lastSeen: entry.lastSeen,
+          state: entry.state,
+          updatedAt: Date.now(),
+        }
+        if (
+          !previous ||
+          previous.registered !== next.registered ||
+          previous.online !== next.online ||
+          previous.pushReady !== next.pushReady ||
+          previous.backgroundReady !== next.backgroundReady ||
+          previous.lastSeen !== next.lastSeen ||
+          previous.state !== next.state
+        ) {
+          changed = true
+        }
+        peerStatus[key] = next
+      }
+      normalized.forEach((entry) => {
+        writeStatus(entry.id, entry)
+        const mappedUserId = entry.id ? tomkayIdToUserRef.current.get(entry.id) : ''
+        if (mappedUserId) writeStatus(mappedUserId, entry)
+        if (entry.phone) {
+          writeStatus(entry.phone, entry)
+          writeStatus(digits(entry.phone), entry)
+          const canonical = canonicalPeerPhone(entry.phone)
+          if (canonical) writeStatus(canonical, entry)
+        }
+      })
+
+      if (changed) patch({ users, directory, contacts, peerStatus })
+      // Supabase modunda eşleşen kişinin kimliğini arka planda kalıcılaştır.
+      if (supabase && linkedContacts.length > 0) {
+        void Promise.all(
+          linkedContacts.map((link) =>
+            supabase!
+              .from('contacts')
+              .update({ user_ref: link.userId })
+              .eq('id', link.id)
+              .then(({ error }) => {
+                if (error) console.warn('[presence] contact link failed', error.message)
+              }),
+          ),
+        )
+      }
+    },
+    [patch],
+  )
+
+  /** Kişi listesi/sohbet açılışında toplu presence tazelemesi yapar. */
+  const refreshPeerPresence = useCallback(async () => {
+    const current = stateRef.current
+    const phones = Array.from(
+      new Set(
+        [...current.contacts.map((contact) => contact.phone), ...current.users.map((user) => user.phone), current.me?.phone ?? '']
+          .map((phone) => String(phone ?? '').trim())
+          .filter((phone) => phoneDigits(phone).length >= 7),
+      ),
+    ).slice(0, 500)
+    const ids = Array.from(
+      new Set([...current.contacts.map((contact) => contact.userId ?? ''), ...current.users.map((user) => user.id)].filter(Boolean)),
+    ).slice(0, 500)
+    if (phones.length === 0 && ids.length === 0) return
+    const entries = await checkTomkayPresence(phones, ids)
+    if (entries.length > 0) applyPresenceEntries(entries)
+  }, [applyPresenceEntries])
+
   /** Şifreli Tomkay zarflarından gelen mesaj/teslim/yazıma/arama paketleri. */
   const handleTomkayIncoming = useCallback(
     async (incoming: TomkayIncoming) => {
@@ -1019,48 +1200,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       },
       onPresence: (list) => {
         console.log('[tomkay-debug] Tomkay presence update:', list)
-        const mapped = list
-          .map((item) => ({
-            id: tomkayIdToUserRef.current.get(item.id) ?? '',
-            online: item.online,
-            registered: Boolean(item.registered),
-            pushReady: Boolean(item.pushReady),
-          }))
-          .filter((item) => item.id.length > 0)
-        if (mapped.length === 0) return
-        setState((previous) => {
-          let changed = false
-          const update = (users: AppUser[]) =>
-            users.map((user) => {
-              const presence = mapped.find((item) => item.id === user.id)
-              if (!presence) return user
-              const next: AppUser = {
-                ...user,
-                isOnline: presence.online,
-                registered: presence.registered,
-                pushReady: presence.pushReady,
-              }
-              if (next.registered !== user.registered || next.pushReady !== user.pushReady || next.isOnline !== user.isOnline) changed = true
-              return next
-            })
-          const users = update(previous.users)
-          const directory = update(previous.directory)
-          const peerStatus = { ...previous.peerStatus }
-          mapped.forEach((item) => {
-            const prev = peerStatus[item.id] ?? { registered: false, online: false, pushReady: false, updatedAt: 0 }
-            const next: PeerStatus = {
-              registered: item.registered !== undefined ? item.registered : prev.registered,
-              online: item.online !== undefined ? item.online : prev.online,
-              pushReady: item.pushReady !== undefined ? item.pushReady : prev.pushReady,
-              updatedAt: Date.now(),
-            }
-            if (JSON.stringify(prev) !== JSON.stringify(next)) changed = true
-            peerStatus[item.id] = next
-          })
-          return changed || Object.keys(peerStatus).length !== Object.keys(previous.peerStatus).length
-            ? { ...previous, users, directory, peerStatus }
-            : previous
-        })
+        applyPresenceEntries(list)
       },
     })
     if (!started) {
@@ -1068,7 +1208,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setTomkayStatus('offline')
     }
     return started
-  }, [handleTomkayIncoming, ownPhone])
+  }, [applyPresenceEntries, handleTomkayIncoming, ownPhone])
 
   const setTomkayServer = useCallback(
     async (url: string) => {
@@ -1131,6 +1271,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void connectTomkay()
     return () => stopTomkay()
   }, [state.me?.id, connectTomkay])
+
+  // Presence tazeleme: açılışta, kişi listesi değişince ve 5 dakikada bir.
+  // Böylece "Kayıtlı değil" yalnızca sunucu kesin olarak kayıtsız dediğinde görünür.
+  useEffect(() => {
+    if (!state.me) return
+    void refreshPeerPresence()
+    const timer = window.setInterval(() => void refreshPeerPresence(), 5 * 60_000)
+    return () => window.clearInterval(timer)
+  }, [state.me?.id, state.contacts.length, state.users.length, tomkayStatus, refreshPeerPresence])
 
   useEffect(() => {
     if (tomkayStatus !== 'online') return
@@ -3117,26 +3266,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Kullanıcı/id/telefon ile PeerStatus çözümü: önce peerStatus map'i,
   // sonra AppUser'den derlenmiş (registered/pushReady varsa onları dahil et).
   function getPeerStatus(target: string): PeerStatus {
-    const ps = state.peerStatus[target]
+    const raw = String(target ?? '')
+    const ps = state.peerStatus[raw]
     if (ps) return ps
-    // Phone numarasına göre lookup: digits'ları normalize et
-    const digits = (value: string) => String(value ?? '').replace(/\D/g, '').replace(/^00/, '')
-    const d = digits(target)
+    const digits = (value: string) => phoneDigits(String(value ?? ''))
+    const d = digits(raw)
+    // Telefon biçimi farklı yazılmış olabilir: peerStatus anahtarlarını tara.
+    if (d.length >= 7) {
+      for (const [key, status] of Object.entries(state.peerStatus)) {
+        if (digits(key) === d) return status
+      }
+    }
     // users listesinden eşleştir
     const user = state.users.find(
-      (u) => (u.phone ? phoneDigits(u.phone).replace(/\D/g, '') === d : '') ||
-            (u.id === target)
+      (u) => (u.phone ? digits(u.phone) === d : false) || u.id === raw,
     )
     if (user) {
-      // user alanlarını PeerStatus'e çevir
+      const online = user.isOnline ?? false
+      const pushReady = user.pushReady ?? false
+      const stateValue =
+        user.registered === undefined
+          ? undefined
+          : !user.registered
+            ? 'unregistered'
+            : online
+              ? 'online'
+              : pushReady
+                ? 'background'
+                : 'offline'
       return {
         registered: user.registered ?? false,
-        online: user.isOnline ?? false,
-        pushReady: user.pushReady ?? false,
+        online,
+        pushReady,
+        backgroundReady: Boolean(stateValue === 'background'),
+        lastSeen: user.lastSeen ? new Date(user.lastSeen).getTime() : 0,
+        state: stateValue,
         updatedAt: 0,
       }
     }
-    return { registered: false, online: false, pushReady: false, updatedAt: 0 }
+    return { registered: false, online: false, pushReady: false, backgroundReady: false, lastSeen: 0, updatedAt: 0 }
   }
 
   // Yönetici tarafından belirlenen oturum süresi dolunca otomatik çıkış.
@@ -3214,6 +3382,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setTomkayServer: setTomkayServer,
       tomkaySecurityCodeFor,
       getPeerStatus,
+      refreshPeerPresence,
     }),
     [
       state,
@@ -3276,6 +3445,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       tomkayIdentityId,
       setTomkayServer,
       tomkaySecurityCodeFor,
+      refreshPeerPresence,
     ],
   )
 

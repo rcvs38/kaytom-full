@@ -438,14 +438,14 @@ function ChatRow({
             <span className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</span>
             {conversation.isGroup ? null : (
               <span className="shrink-0 flex items-center gap-1 text-[10px]">
-                {peerStatus && !peerStatus.registered ? (
+                {!peerStatus?.state ? null : peerStatus.state === 'unregistered' ? (
                   <span className="text-[10px] text-muted" title={t('status.unregistered')}>{t('status.unregistered')}</span>
-                ) : peerStatus?.pushReady && !peerStatus.online ? (
+                ) : peerStatus.state === 'background' ? (
                   <>
                     <span className="h-1.5 w-1.5 rounded-full border-[2px] border-cyan-400 bg-transparent shrink-0" title={t('status.available')} />
                     <span className="text-cyan-500" title={t('status.available')}>{t('status.available')}</span>
                   </>
-                ) : peerStatus?.online ? (
+                ) : peerStatus.state === 'online' ? (
                   <>
                     <span className="h-2 w-2 rounded-full bg-[#22C55E] shrink-0 ring-1 ring-white" title={t('status.online')} />
                     <span className="text-[#22C55E]" title={t('status.online')}>{t('status.online')}</span>

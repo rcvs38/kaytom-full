@@ -18,6 +18,8 @@ export type TomkayEnvelope = {
   ct: string
 }
 
+export type TomkayPeerState = 'online' | 'background' | 'offline' | 'unregistered'
+
 export type TomkayPeer = {
   id: string
   edPub: string
@@ -29,6 +31,12 @@ export type TomkayPeer = {
   registered?: boolean
   /** FCM jetonu kayıtlı; uygulama kapalıyken bile uyandırılabilir. */
   pushReady?: boolean
+  /** Push ya da son 24 saat içinde görülme: arka planda hazır. */
+  backgroundReady?: boolean
+  /** Son görülme zamanı (epoch ms; 0 = bilinmiyor). */
+  lastSeen?: number
+  /** Dört durumlu erişilebilirlik özeti. */
+  state?: TomkayPeerState
 }
 
 const encoder = new TextEncoder()

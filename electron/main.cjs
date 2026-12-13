@@ -91,6 +91,146 @@ ipcMain.handle('kaytom:privacy:set', (event, enabled) => {
 })
 
 /* -------------------------------------------------------------------------- */
+/* KAYTOM medya klasörleri (Windows: Documents\KAYTOM)                          */
+/* -------------------------------------------------------------------------- */
+const MEDIA_SUBFOLDERS = ['Resimler', 'Videolar', 'Belgeler', 'Veri']
+const MEDIA_FOLDER_MAP = {
+  images: 'Resimler',
+  screenshots: 'Resimler',
+  videos: 'Videolar',
+  documents: 'Belgeler',
+  data: 'Veri',
+}
+
+function mediaRoot() {
+  return path.join(app.getPath('documents'), 'KAYTOM')
+}
+
+function mediaFolderName(folder) {
+  return MEDIA_FOLDER_MAP[folder] || MEDIA_FOLDER_MAP.documents
+}
+
+function ensureMediaFolders() {
+  const base = mediaRoot()
+  fs.mkdirSync(base, { recursive: true })
+  for (const folder of MEDIA_SUBFOLDERS) fs.mkdirSync(path.join(base, folder), { recursive: true })
+  return { ok: true, base }
+}
+
+function safeMediaName(value) {
+  const raw = String(value || '').replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim()
+  return (raw || 'kaytom-file').slice(0, 120)
+}
+
+function uniqueMediaFile(dir, name) {
+  fs.mkdirSync(dir, { recursive: true })
+  const dot = name.lastIndexOf('.')
+  const base = dot > 0 ? name.slice(0, dot) : name
+  const ext = dot > 0 ? name.slice(dot) : ''
+  let target = path.join(dir, name)
+  let counter = 1
+  while (fs.existsSync(target) && counter < 10000) {
+    target = path.join(dir, `${base} (${counter})${ext}`)
+    counter += 1
+  }
+  return target
+}
+
+function mediaTempPath(transferId) {
+  const id = String(transferId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80)
+  if (!id) return ''
+  const dir = path.join(app.getPath('temp'), 'kaytom-transfers')
+  fs.mkdirSync(dir, { recursive: true })
+  return path.join(dir, id)
+}
+
+function mediaSaveResult(file, folder) {
+  return {
+    uri: pathToFileURL(file).toString(),
+    displayPath: path.join('Documents', 'KAYTOM', folder, path.basename(file)),
+  }
+}
+
+ipcMain.handle('kaytom:media:ensureFolders', (event) => {
+  if (!isTrustedSender(event)) return { ok: false }
+  try {
+    return ensureMediaFolders()
+  } catch {
+    return { ok: false }
+  }
+})
+
+ipcMain.handle('kaytom:media:save', (event, payload) => {
+  if (!isTrustedSender(event)) return null
+  try {
+    ensureMediaFolders()
+    const folder = mediaFolderName(payload?.folder)
+    const dir = path.join(mediaRoot(), folder)
+    const name = safeMediaName(payload?.name)
+    const raw = String(payload?.base64 || '')
+    const base64 = raw.includes(',') ? raw.slice(raw.indexOf(',') + 1) : raw
+    const target = uniqueMediaFile(dir, name)
+    fs.writeFileSync(target, Buffer.from(base64, 'base64'))
+    return mediaSaveResult(target, folder)
+  } catch {
+    return null
+  }
+})
+
+ipcMain.handle('kaytom:media:streamChunk', (event, payload) => {
+  if (!isTrustedSender(event)) return false
+  const target = mediaTempPath(payload?.transferId)
+  if (!target) return false
+  try {
+    const raw = String(payload?.base64 || '')
+    const base64 = raw.includes(',') ? raw.slice(raw.indexOf(',') + 1) : raw
+    const flag = payload?.append ? 'a' : 'w'
+    fs.writeFileSync(target, Buffer.from(base64, 'base64'), { flag })
+    return true
+  } catch {
+    return false
+  }
+})
+
+ipcMain.handle('kaytom:media:commitStream', (event, payload) => {
+  if (!isTrustedSender(event)) return null
+  const source = mediaTempPath(payload?.transferId)
+  if (!source || !fs.existsSync(source)) return null
+  try {
+    ensureMediaFolders()
+    const folder = mediaFolderName(payload?.folder)
+    const dir = path.join(mediaRoot(), folder)
+    const target = uniqueMediaFile(dir, safeMediaName(payload?.name))
+    fs.copyFileSync(source, target)
+    try { fs.unlinkSync(source) } catch { /* geçici dosya silinemedi */ }
+    return mediaSaveResult(target, folder)
+  } catch {
+    return null
+  }
+})
+
+ipcMain.handle('kaytom:media:cancelStream', (event, payload) => {
+  if (!isTrustedSender(event)) return false
+  const target = mediaTempPath(payload?.transferId)
+  if (!target) return false
+  try { fs.unlinkSync(target) } catch { /* zaten yok */ }
+  return true
+})
+
+ipcMain.handle('kaytom:media:openUri', (event, payload) => {
+  if (!isTrustedSender(event)) return false
+  try {
+    const raw = String(payload?.uri || '')
+    if (!raw) return false
+    const filePath = raw.startsWith('file:') ? new URL(raw).pathname.replace(/^\/([A-Za-z]:)/, '$1') : raw
+    void shell.openPath(decodeURIComponent(filePath))
+    return true
+  } catch {
+    return false
+  }
+})
+
+/* -------------------------------------------------------------------------- */
 /* Yerel sinyal rölesi — aynı ağdaki KAYTOM cihazları arasında arama kurulumu   */
 /* -------------------------------------------------------------------------- */
 const RELAY_PORT = 47832

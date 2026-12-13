@@ -17,6 +17,7 @@ import {
   type TomkayEnvelope,
   type TomkayIdentity,
   type TomkayPeer,
+  type TomkayPeerState,
 } from './tomkayCrypto'
 import { getOwnPhone } from './ownPhone'
 import { dialCodeFromPhone, phoneDigits, toE164 } from './phone'
@@ -90,6 +91,18 @@ async function getActiveTomkayServerUrlHttps(): Promise<string> {
 
 export type TomkayStatus = 'offline' | 'connecting' | 'online'
 
+/** Sunucudan dönen dört durumlu presence kaydı. */
+export interface TomkayPresenceEntry {
+  id?: string
+  phone?: string
+  registered: boolean
+  online?: boolean
+  pushReady?: boolean
+  backgroundReady?: boolean
+  lastSeen?: number
+  state: TomkayPeerState
+}
+
 export type TomkayIncoming = {
   mid: string
   from: string
@@ -100,7 +113,7 @@ export type TomkayIncoming = {
 export type TomkayHandlers = {
   onReady?: (identity: TomkayIdentity) => void
   onMessage?: (message: TomkayIncoming) => void
-  onPresence?: (list: Array<{ id: string; online: boolean; registered?: boolean; pushReady?: boolean }>) => void
+  onPresence?: (list: TomkayPresenceEntry[]) => void
 }
 
 let socket: WebSocket | null = null
@@ -117,6 +130,7 @@ const peers = new Map<string, TomkayPeer>()
 const statusListeners = new Set<(value: TomkayStatus) => void>()
 const watchIds = new Set<string>()
 let lastWatchSignature = ''
+let heartbeatTimer: number | null = null
 let fcmToken = ''
 const outbound: QueuedSend[] = []
 let retryTimer: number | null = null
@@ -184,6 +198,24 @@ export function getTomkayStatus(): TomkayStatus {
 
 function watchSignature(): string {
   return [...watchIds].sort().join(',')
+}
+
+/** Uygulama açıkken 4 dakikada bir "buradayım" sinyali (son görülme/arka plan). */
+const PRESENCE_HEARTBEAT_MS = 4 * 60 * 1000
+
+function stopPresenceHeartbeat(): void {
+  if (heartbeatTimer !== null) {
+    window.clearInterval(heartbeatTimer)
+    heartbeatTimer = null
+  }
+}
+
+function startPresenceHeartbeat(): void {
+  stopPresenceHeartbeat()
+  send({ t: 'heartbeat' })
+  heartbeatTimer = window.setInterval(() => {
+    if (status === 'online') send({ t: 'heartbeat' })
+  }, PRESENCE_HEARTBEAT_MS)
 }
 
 export function subscribeTomkayStatus(listener: (value: TomkayStatus) => void): () => void {
@@ -476,6 +508,7 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
     }
     if (fcmToken) send({ t: 'fcm', token: fcmToken })
     if (selfRelayPhone) sendRelayPhoneRegister()
+    startPresenceHeartbeat()
     void flushOutbound()
     handlers.onReady?.(identity!)
     return
@@ -491,21 +524,16 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
 
   if (message?.t === 'presence' && Array.isArray(message.list)) {
     // Presence çerçevesi her zaman güncel durumu taşır; önbellekteki eşin
-    // çevrimiçi/arka plan uygunluk alanlarını da tazele.
-    message.list.forEach((item: Partial<TomkayPeer> & { id?: unknown }) => {
+    // çevrimiçi/arka plan/son görülme alanlarını da tazele.
+    message.list.forEach((item: Partial<TomkayPresenceEntry> & { id?: unknown }) => {
       if (!item?.id) return
       const cached = peers.get(String(item.id))
       if (!cached) return
-      const next: TomkayPeer = {
-        ...cached,
-        ...(typeof item.online === 'boolean' ? { online: item.online } : {}),
-        ...(typeof item.registered === 'boolean' ? { registered: item.registered } : {}),
-        ...(typeof item.pushReady === 'boolean' ? { pushReady: item.pushReady } : {}),
-      }
+      const next = mergePresenceFields(cached, item)
       peers.set(next.id, next)
       if (next.phone) peers.set(canonicalPhone(next.phone) || next.phone, next)
     })
-    handlers.onPresence?.(message.list)
+    handlers.onPresence?.(message.list as TomkayPresenceEntry[])
     return
   }
 
@@ -896,6 +924,7 @@ export function stopTomkay(): void {
   pending.clear()
   watchIds.clear()
   lastWatchSignature = ''
+  stopPresenceHeartbeat()
   startedPhone = ''
   idTakenRecoveries = 0
   recoveringIdTaken = false
@@ -927,6 +956,20 @@ export async function lookupTomkayPeer(idOrPhone: string): Promise<TomkayPeer | 
   return peer
 }
 
+function mergePresenceFields(cached: TomkayPeer, item: Partial<TomkayPresenceEntry>): TomkayPeer {
+  const next: TomkayPeer = { ...cached }
+  if (typeof item.online === 'boolean') next.online = item.online
+  if (typeof item.registered === 'boolean') next.registered = item.registered
+  if (typeof item.pushReady === 'boolean') next.pushReady = item.pushReady
+  if (typeof item.backgroundReady === 'boolean') next.backgroundReady = item.backgroundReady
+  if (typeof item.lastSeen === 'number') next.lastSeen = item.lastSeen
+  if (item.state === 'online' || item.state === 'background' || item.state === 'offline' || item.state === 'unregistered') {
+    next.state = item.state
+  }
+  if (item.phone && !next.phone) next.phone = String(item.phone)
+  return next
+}
+
 function cacheTomkayPeer(raw: Partial<TomkayPeer> & { id?: unknown; edPub?: unknown; xPub?: unknown; phone?: unknown; originalLookup?: unknown }): TomkayPeer | null {
   if (!raw?.id || !raw.xPub || !raw.edPub) return null
   const peer: TomkayPeer = {
@@ -937,6 +980,9 @@ function cacheTomkayPeer(raw: Partial<TomkayPeer> & { id?: unknown; edPub?: unkn
     ...(typeof raw.online === 'boolean' ? { online: raw.online } : {}),
     ...(typeof raw.registered === 'boolean' ? { registered: raw.registered } : {}),
     ...(typeof raw.pushReady === 'boolean' ? { pushReady: raw.pushReady } : {}),
+    ...(typeof raw.backgroundReady === 'boolean' ? { backgroundReady: raw.backgroundReady } : {}),
+    ...(typeof raw.lastSeen === 'number' ? { lastSeen: raw.lastSeen } : {}),
+    ...(raw.state ? { state: raw.state } : {}),
   }
   peers.set(peer.id, peer)
   if (peer.phone) peers.set(canonicalPhone(peer.phone) || peer.phone, peer)
@@ -1006,6 +1052,47 @@ export function watchTomkayPeers(ids: string[]): void {
   if (signature === lastWatchSignature) return
   lastWatchSignature = signature
   send({ t: 'watch', ids: [...watchIds].slice(0, 500) })
+}
+
+/**
+ * Telefon numaralarının dört durumlu erişilebilirliğini HTTP üzerinden toplu
+ * sorgular. WebSocket bağlı değilken de çalışır; kişi listesi açılınca çağrılır.
+ */
+export async function checkTomkayPresence(phones: string[], ids: string[] = []): Promise<TomkayPresenceEntry[]> {
+  const phoneList = Array.from(new Set(phones.map((phone) => canonicalPhone(phone)).filter(Boolean))).slice(0, 500)
+  const idList = Array.from(new Set(ids.map((id) => String(id || '').trim()).filter(Boolean))).slice(0, 500)
+  if (phoneList.length === 0 && idList.length === 0) return []
+  try {
+    const base = await getActiveTomkayServerUrlHttps()
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), 10_000)
+    try {
+      const response = await fetch(`${base}/api/presence/check`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ phones: phoneList, ids: idList }),
+        cache: 'no-store',
+        credentials: 'omit',
+        signal: controller.signal,
+      })
+      if (!response.ok) return []
+      const data = await response.json()
+      const list: TomkayPresenceEntry[] = Array.isArray(data?.presence) ? data.presence : []
+      list.forEach((item) => {
+        if (!item?.id) return
+        const cached = peers.get(String(item.id))
+        if (!cached) return
+        const next = mergePresenceFields(cached, item)
+        peers.set(next.id, next)
+        if (next.phone) peers.set(canonicalPhone(next.phone) || next.phone, next)
+      })
+      return list
+    } finally {
+      window.clearTimeout(timer)
+    }
+  } catch {
+    return []
+  }
 }
 
 export interface TomkayPushHint {
