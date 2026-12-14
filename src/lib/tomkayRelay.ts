@@ -512,13 +512,21 @@ async function onSocketMessage(event: MessageEvent<string>): Promise<void> {
     startPresenceHeartbeat()
     void flushOutbound()
     // Native arka plan servisine kimlik bilgilerini kaydet (keepalive modunda çalışacak)
+    // edPriv: native Java tarafında Ed25519 challenge imzalamak için
+    // xPub: sunucuya kayıt sırasında gönderilecek gerçek X25519 public key
+    // xPriv: native Java tarafında şifreli zarfları (mesaj/arama) çözmek için
+    // ntfyTopic: Ayarlar → Pil & Arka Plan Koruması altından kullanıcının girdiği ntfy topic URL'i
+    const ntfyTopic = localStorage.getItem('kaytom_ntfy_topic') || undefined
     void saveBackgroundRelayCredentials(
       identity!.id,
       startedPhone,
       serverUrl,
       btoa(String.fromCharCode(...identity!.edPub)),
+      btoa(String.fromCharCode(...identity!.edPriv)),
       btoa(String.fromCharCode(...identity!.xPub)),
-      true
+      btoa(String.fromCharCode(...identity!.xPriv)),
+      true,
+      ntfyTopic
     )
     handlers.onReady?.(identity!)
     return

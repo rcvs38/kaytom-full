@@ -32,13 +32,23 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.InvalidKeyException;
+import java.security.KeyFactory;
+import java.security.NoSuchAlgorithmException;
+import java.security.PrivateKey;
 import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.spec.InvalidKeySpecException;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
 import okhttp3.Callback;
+import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
@@ -57,6 +67,14 @@ import okhttp3.WebSocketListener;
  * - WebView hazır olduğunda (MainActivity açıldığında) broadcast ile "devir" sinyali
  *   gönderir; WebView kendi Tomkay bağlantısını kurar ve native servis keepalive
  *   moduna düşer (sadece PONG/heartbeat gönderir).
+ * 
+ * PROTOCOL (WebView client ile birebir aynı):
+ * 1. Connect with headers: X-Kaytom-UserId, X-Kaytom-EdPub, X-Kaytom-XPub
+ * 2. Server sends: {t:"challenge", nonce:"base64"}
+ * 3. Client sends: {t:"register", id, edPub, xPub, recovery, r:N}
+ * 4. Server responds: {t:"registered", id, r:N}
+ * 5. Client signs nonce with Ed25519, sends: {t:"auth", id, sig, platform, r:N}
+ * 6. Server responds: {t:"ready", queued:0, id, r:N}
  */
 public class KaytomBackgroundRelayService extends Service {
 
@@ -88,8 +106,11 @@ public class KaytomBackgroundRelayService extends Service {
     private static final String KEY_PHONE = "phone";
     private static final String KEY_RELAY_URL = "relay_url";
     private static final String KEY_ED_PUB = "ed_pub";
+    private static final String KEY_ED_PRIV = "ed_priv";
     private static final String KEY_X_PUB = "x_pub";
+    private static final String KEY_X_PRIV = "x_priv";
     private static final String KEY_KEEPALIVE = "keepalive_mode";
+    private static final String KEY_NTFY_TOPIC = "ntfy_topic";
 
     // Wake lock ve WiFi lock
     private PowerManager.WakeLock wakeLock;
@@ -111,6 +132,17 @@ public class KaytomBackgroundRelayService extends Service {
 
     // Keepalive modu: true = sadece PONG/heartbeat, WebView bağlantıyı üstlendi
     private boolean keepaliveMode = false;
+
+    // Ed25519 özel anahtarı (raw 32 bytes) - Java tarafında challenge imzalamak için
+    private byte[] edPrivKey = null;
+    // X25519 özel anahtarı (raw 32 bytes) - Java tarafında şifreli zarfları çözmek için
+    private byte[] xPrivKey = null;
+    private String ntfyTopic = null;
+    private okhttp3.WebSocket ntfyWebSocket = null;
+
+    // Request/Response eşleştirme için
+    private int requestCounter = 0;
+    private final java.util.Map<Integer, java.util.function.Consumer<JsonObject>> pendingRequests = new java.util.concurrent.ConcurrentHashMap<>();
 
     // Broadcast receiver (uygulama devir sinyali için)
     private final BroadcastReceiver takeoverReceiver = new BroadcastReceiver() {
@@ -172,12 +204,125 @@ public class KaytomBackgroundRelayService extends Service {
         new Thread(this::loadCredentialsAndConnect).start();
     }
 
+    /**
+     * ntfy.sh / Self-hosted ntfy SSE/WebSocket dinleyicisini başlatır.
+     * Boş bırakılırsa hiçbir etki etmez.
+     */
+    private void startNtfyListener() {
+        if (ntfyTopic == null || ntfyTopic.isEmpty()) return;
+        
+        String ntfyUrl = ntfyTopic;
+        if (!ntfyUrl.startsWith("http")) {
+            // Sadece topic adı verilmişse ntfy.sh varsayılanını kullan
+            ntfyUrl = "https://ntfy.sh/" + ntfyUrl + "/ws";
+        } else if (!ntfyUrl.contains("/ws")) {
+            // HTTP URL verilmişse WebSocket'e çevir
+            ntfyUrl = ntfyUrl.replace("http:", "ws:").replace("https:", "wss:");
+            if (!ntfyUrl.endsWith("/ws")) {
+                ntfyUrl = ntfyUrl + "/ws";
+            }
+        }
+        
+        Log.d(TAG, "ntfy dinleyici başlatılıyor: " + ntfyUrl);
+        
+        Request request = new Request.Builder()
+                .url(ntfyUrl)
+                .build();
+        
+        httpClient.newWebSocket(request, new WebSocketListener() {
+            @Override
+            public void onOpen(WebSocket webSocket, Response response) {
+                KaytomBackgroundRelayService.this.ntfyWebSocket = webSocket;
+                Log.d(TAG, "ntfy WebSocket açıldı");
+            }
+            
+            @Override
+            public void onMessage(WebSocket webSocket, String text) {
+                try {
+                    JsonObject msg = JsonParser.parseString(text).getAsJsonObject();
+                    // ntfy mesajı gelirse (uyandırma), Tomkay bağlantısını canlandırmak için
+                    // WebSocket ping gönder veya yeniden bağlan
+                    if (!keepaliveMode && webSocket != KaytomBackgroundRelayService.this.webSocket) {
+                        // Arka plan servisi uyuyorsa Tomkay WS'yi uyandır
+                        wakeTomkayConnection();
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "ntfy mesaj işleme hatası: " + e.getMessage());
+                }
+            }
+            
+            @Override
+            public void onClosed(WebSocket webSocket, int code, String reason) {
+                Log.d(TAG, "ntfy WebSocket kapandı: " + code + " " + reason);
+                KaytomBackgroundRelayService.this.ntfyWebSocket = null;
+                // Yeniden bağlanmayı dene (exponential backoff)
+                new Thread(() -> {
+                    try { Thread.sleep(5000); } catch (InterruptedException ignored) {}
+                    if (shouldReconnect && ntfyTopic != null) startNtfyListener();
+                }).start();
+            }
+            
+            @Override
+            public void onFailure(WebSocket webSocket, Throwable t, Response response) {
+                Log.w(TAG, "ntfy WebSocket hatası: " + t.getMessage());
+                KaytomBackgroundRelayService.this.ntfyWebSocket = null;
+                new Thread(() -> {
+                    try { Thread.sleep(5000); } catch (InterruptedException ignored) {}
+                    if (shouldReconnect && ntfyTopic != null) startNtfyListener();
+                }).start();
+            }
+        });
+    }
+    
+    private void wakeTomkayConnection() {
+        synchronized (wsLock) {
+            if (webSocket != null) {
+                // Ping göndererek bağlantıyı canlı tut
+                JsonObject ping = new JsonObject();
+                ping.addProperty("t", "ping");
+                ping.addProperty("at", System.currentTimeMillis());
+                webSocket.send(ping.toString());
+                Log.d(TAG, "ntfy tetiklemesiyle Tomkay ping gönderildi");
+            } else if (!connecting && shouldReconnect) {
+                // Bağlantı yoksa yeniden bağlan
+                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                String relayUrl = prefs.getString(KEY_RELAY_URL, "");
+                String userId = prefs.getString(KEY_USER_ID, "");
+                String edPub = prefs.getString(KEY_ED_PUB, "");
+                String xPub = prefs.getString(KEY_X_PUB, "");
+                if (!relayUrl.isEmpty() && !userId.isEmpty() && !edPub.isEmpty() && !xPub.isEmpty()) {
+                    connectWebSocket(relayUrl, userId, edPub, xPub);
+                }
+            }
+        }
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Log.d(TAG, "onStartCommand, intent=" + intent);
         
         boolean keepalive = intent != null && intent.getBooleanExtra(KEY_KEEPALIVE, false);
         setKeepaliveMode(keepalive);
+
+        // Eğer kimlik bilgileri varsa ve henüz bağlı değilsek, bağlan
+        if (webSocket == null && !connecting && shouldReconnect) {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            String userId = prefs.getString(KEY_USER_ID, "");
+            String phone = prefs.getString(KEY_PHONE, "");
+            String relayUrl = prefs.getString(KEY_RELAY_URL, "");
+            String edPub = prefs.getString(KEY_ED_PUB, "");
+            String edPriv = prefs.getString(KEY_ED_PRIV, "");
+            String xPub = prefs.getString(KEY_X_PUB, "");
+            String xPriv = prefs.getString(KEY_X_PRIV, "");
+            
+            if (!userId.isEmpty() && !phone.isEmpty() && !relayUrl.isEmpty() && 
+                !edPub.isEmpty() && !edPriv.isEmpty() && !xPub.isEmpty() && !xPriv.isEmpty()) {
+                Log.d(TAG, "onStartCommand: kimlik bilgileri bulundu, bağlanılıyor...");
+                loadCredentialsAndConnect();
+            } else {
+                Log.d(TAG, "onStartCommand: kimlik bilgileri henüz eksik");
+            }
+        }
 
         // START_STICKY: sistem öldürse bile yeniden başlasın
         return START_STICKY;
@@ -197,6 +342,10 @@ public class KaytomBackgroundRelayService extends Service {
         Log.d(TAG, "onDestroy");
         shouldReconnect = false;
         closeWebSocket();
+        if (ntfyWebSocket != null) {
+            try { ntfyWebSocket.close(1000, "Service stopping"); } catch (Exception ignored) {}
+            ntfyWebSocket = null;
+        }
         releaseWakeLocks();
         unregisterReceiver(takeoverReceiver);
         stopForeground(true);
@@ -258,13 +407,50 @@ public class KaytomBackgroundRelayService extends Service {
         String phone = prefs.getString(KEY_PHONE, "");
         String relayUrl = prefs.getString(KEY_RELAY_URL, "");
         String edPub = prefs.getString(KEY_ED_PUB, "");
+        String edPriv = prefs.getString(KEY_ED_PRIV, "");
         String xPub = prefs.getString(KEY_X_PUB, "");
+        String xPriv = prefs.getString(KEY_X_PRIV, "");
         boolean savedKeepalive = prefs.getBoolean(KEY_KEEPALIVE, false);
+        String savedNtfyTopic = prefs.getString(KEY_NTFY_TOPIC, "");
 
-        if (userId.isEmpty() || phone.isEmpty() || relayUrl.isEmpty() || edPub.isEmpty() || xPub.isEmpty()) {
+        if (userId.isEmpty() || phone.isEmpty() || relayUrl.isEmpty() || edPub.isEmpty() || edPriv.isEmpty() || xPub.isEmpty() || xPriv.isEmpty()) {
             Log.w(TAG, "Kimlik bilgileri eksik, bağlantı bekleniyor...");
             // WebView'den kaydedilecek, o zaman bağlanacak
             return;
+        }
+
+        // Ed25519 özel anahtarını decode et (Base64 -> raw 32 bytes)
+        try {
+            edPrivKey = Base64.decode(edPriv, Base64.NO_WRAP);
+            if (edPrivKey.length != 32) {
+                Log.e(TAG, "edPrivKey yanlış boyutta: " + edPrivKey.length + " (beklenen 32)");
+                edPrivKey = null;
+            } else {
+                Log.d(TAG, "edPrivKey yüklendi: " + edPrivKey.length + " bytes");
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "edPriv decode hatası: " + e.getMessage());
+            edPrivKey = null;
+        }
+
+        // X25519 özel anahtarını decode et (Base64 -> raw 32 bytes) - şifreli zarfları çözmek için
+        try {
+            xPrivKey = Base64.decode(xPriv, Base64.NO_WRAP);
+            if (xPrivKey.length != 32) {
+                Log.e(TAG, "xPrivKey yanlış boyutta: " + xPrivKey.length + " (beklenen 32)");
+                xPrivKey = null;
+            } else {
+                Log.d(TAG, "xPrivKey yüklendi: " + xPrivKey.length + " bytes");
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "xPriv decode hatası: " + e.getMessage());
+            xPrivKey = null;
+        }
+
+        // ntfy topic'i yükle
+        if (!savedNtfyTopic.isEmpty()) {
+            ntfyTopic = savedNtfyTopic;
+            startNtfyListener();
         }
 
         setKeepaliveMode(savedKeepalive);
@@ -274,15 +460,18 @@ public class KaytomBackgroundRelayService extends Service {
     /**
      * WebView'den (JS) çağrılır: Kimlik bilgilerini kaydet ve bağlan.
      */
-    public static void saveCredentialsAndConnect(Context context, String userId, String phone, String relayUrl, String edPub, String xPub, boolean keepalive) {
+    public static void saveCredentialsAndConnect(Context context, String userId, String phone, String relayUrl, String edPub, String edPriv, String xPub, String xPriv, boolean keepalive, String ntfyTopic) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         prefs.edit()
                 .putString(KEY_USER_ID, userId)
                 .putString(KEY_PHONE, phone)
                 .putString(KEY_RELAY_URL, relayUrl)
                 .putString(KEY_ED_PUB, edPub)
+                .putString(KEY_ED_PRIV, edPriv)
                 .putString(KEY_X_PUB, xPub)
+                .putString(KEY_X_PRIV, xPriv)
                 .putBoolean(KEY_KEEPALIVE, keepalive)
+                .putString(KEY_NTFY_TOPIC, ntfyTopic != null ? ntfyTopic : "")
                 .apply();
 
         Intent intent = new Intent(context, KaytomBackgroundRelayService.class);
@@ -320,13 +509,9 @@ public class KaytomBackgroundRelayService extends Service {
                 connecting = false;
                 reconnectDelayMs = 1000;
                 lastPong = SystemClock.elapsedRealtime();
-                Log.d(TAG, "WebSocket açıldı, kimlik doğrulaması bekleniyor...");
+                Log.d(TAG, "WebSocket açıldı, challenge bekleniyor...");
 
-                // Challenge beklemek yerine doğrudan auth gönder (JS tarafı nonce/imza üretir, 
-                // native taraf sadece sabit kimlikle çalışıyor - sunucu nonce gönderecek)
-                // NOT: Sunucu native bağlantı için özel bir auth akışı bekliyorsa burası güncellenmeli.
-                // Şimdilik basit bir "auth" mesajı gönderiyoruz.
-                sendAuth(userId, edPub);
+                // Sunucu challenge gönderecek; biz register -> auth akışını takip edeceğiz.
             }
 
             @Override
@@ -360,48 +545,76 @@ public class KaytomBackgroundRelayService extends Service {
         });
     }
 
-    private void sendAuth(String userId, String edPub) {
-        // Sunucu bir challenge gönderirse JS tarafında imzalanır; native taraf
-        // sunucudan gelen challenge'ı JS'ye iletir, JS imzayı native'e gönderir.
-        // Şimdilik basit bir register/auth mesajı gönderelim.
-        JsonObject auth = new JsonObject();
-        auth.addProperty("t", "register");
-        auth.addProperty("id", userId);
-        auth.addProperty("edPub", edPub);
-        auth.addProperty("xPub", "dummy_xpub"); // Sunucu xPub bekliyor, JS'den alınmalı
-        auth.addProperty("platform", "android");
-        sendWebSocketMessage(auth.toString());
-    }
-
+    /**
+     * Sunucu mesajlarını işler: challenge -> register -> registered -> auth -> ready
+     */
     private void handleServerMessage(String text) {
         try {
             JsonObject msg = JsonParser.parseString(text).getAsJsonObject();
+            
+            // "t" (type) alanı zorunlu; yoksa işleme
+            if (!msg.has("t") || msg.get("t").isJsonNull()) {
+                Log.w(TAG, "Mesajda 't' alanı yok: " + text.substring(0, Math.min(200, text.length())));
+                return;
+            }
             String type = msg.get("t").getAsString();
+
+            // Request/Response eşleştirmesi (r alanı varsa)
+            if (msg.has("r") && msg.get("r").isJsonPrimitive()) {
+                int requestId = msg.get("r").getAsInt();
+                java.util.function.Consumer<JsonObject> callback = pendingRequests.remove(requestId);
+                if (callback != null) {
+                    callback.accept(msg);
+                    return;
+                }
+            }
 
             switch (type) {
                 case "challenge":
-                    // Sunucu challenge gönderdi, JS'ye iletelim ki imzalasın
-                    broadcastChallenge(msg);
+                    // Sunucu challenge gönderdi: nonce'u al, register gönder, registered bekle, sonra auth gönder
+                    handleChallenge(msg);
+                    break;
+                case "registered":
+                    // Register başarılı, şimdi challenge nonce'unu imzalayıp auth gönder
+                    handleRegistered(msg);
                     break;
                 case "ready":
-                    Log.d(TAG, "Tomkay READY (native): " + msg.get("id").getAsString());
+                    String readyId = msg.has("id") && !msg.get("id").isJsonNull() ? msg.get("id").getAsString() : "unknown";
+                    Log.d(TAG, "Tomkay READY (native): " + readyId);
                     startHeartbeat();
                     broadcastState("connected");
+                    // Ready olduktan sonra telefon numarasını kaydet (phone-register)
+                    // Bu, sunucunun phoneToId eşlemesini kurması için KRİTİKTİR!
+                    sendPhoneRegister();
+                    break;
+                case "phone-registered":
+                    // Telefon kaydı onaylandı
+                    String regPhone = msg.has("phone") ? msg.get("phone").getAsString() : "";
+                    boolean isVip = msg.has("vip") && msg.get("vip").getAsBoolean();
+                    Log.d(TAG, "phone-registered onayı alındı: " + regPhone + " vip=" + isVip);
+                    break;
+                case "error":
+                    String code = msg.get("code") != null ? msg.get("code").getAsString() : "unknown";
+                    Log.w(TAG, "Sunucu hatası: " + code + (msg.has("r") ? " r=" + msg.get("r").getAsInt() : ""));
+                    // id_taken durumunda kurtarma denenebilir
+                    if ("id_taken".equals(code)) {
+                        Log.w(TAG, "id_taken alındı, kurtarma deneniyor...");
+                        // TODO: id_taken kurtarma (yeni identity oluştur)
+                    }
                     break;
                 case "presence":
-                    // Presence güncellemeleri JS'ye ilet
                     broadcastPresence(msg);
                     break;
                 case "msg":
-                    // Şifreli zarf mesajı - JS'ye ilet
                     if (msg.has("from") && msg.has("env")) {
-                        broadcastIncomingMessage(msg);
+                        // Şifreli zarfı çöz ve işle (mesaj veya arama sinyali olabilir)
+                        handleEncryptedMessage(msg);
                     }
                     break;
                 case "invite":
                 case "call-start":
                 case "ringing":
-                    // Arama sinyali - tam ekran bildirim
+                case "call-incoming":
                     handleIncomingCall(msg);
                     break;
                 case "pong":
@@ -409,7 +622,6 @@ public class KaytomBackgroundRelayService extends Service {
                     break;
                 case "user":
                 case "users":
-                    // Lookup yanıtları JS'ye ilet
                     broadcastLookup(msg);
                     break;
                 default:
@@ -417,6 +629,180 @@ public class KaytomBackgroundRelayService extends Service {
             }
         } catch (Exception e) {
             Log.w(TAG, "Mesaj işleme hatası: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Challenge geldi: register mesajı gönder, registered yanıtını bekle.
+     */
+    private void handleChallenge(JsonObject msg) {
+        String nonceB64 = msg.get("nonce") != null ? msg.get("nonce").getAsString() : "";
+        if (nonceB64.isEmpty()) {
+            Log.w(TAG, "Challenge nonce boş");
+            return;
+        }
+        byte[] nonce;
+        try {
+            nonce = Base64.decode(nonceB64, Base64.NO_WRAP);
+        } catch (Exception e) {
+            Log.e(TAG, "Nonce decode hatası: " + e.getMessage());
+            return;
+        }
+        Log.d(TAG, "Challenge alındı, nonce bytes: " + nonce.length + ", register gönderiliyor...");
+
+        // Register mesajı gönder (request/response pattern)
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String userId = prefs.getString(KEY_USER_ID, "");
+        String edPub = prefs.getString(KEY_ED_PUB, "");
+        String xPub = prefs.getString(KEY_X_PUB, "");
+
+        JsonObject register = new JsonObject();
+        register.addProperty("t", "register");
+        register.addProperty("id", userId);
+        register.addProperty("edPub", edPub);
+        register.addProperty("xPub", xPub);
+        register.addProperty("recovery", false);
+        
+        int requestId = sendRequest(register, response -> {
+            if ("registered".equals(response.get("t").getAsString())) {
+                Log.d(TAG, "Registered yanıtı alındı, auth gönderiliyor...");
+                // Nonce'u imzala ve auth gönder
+                String sig = signEd25519(nonce);
+                if (sig.isEmpty()) {
+                    Log.e(TAG, "Challenge imzalanamadı");
+                    return;
+                }
+                JsonObject auth = new JsonObject();
+                auth.addProperty("t", "auth");
+                auth.addProperty("id", userId);
+                auth.addProperty("sig", sig);
+                auth.addProperty("platform", "android");
+                sendRequest(auth, authResponse -> {
+                    if ("ready".equals(authResponse.get("t").getAsString())) {
+                        Log.d(TAG, "Auth başarılı, ready bekleniyor...");
+                    } else if ("error".equals(authResponse.get("t").getAsString())) {
+                        Log.w(TAG, "Auth hatası: " + authResponse.get("code").getAsString());
+                    }
+                });
+            } else if ("error".equals(response.get("t").getAsString())) {
+                Log.w(TAG, "Register hatası: " + response.get("code").getAsString());
+            }
+        });
+    }
+
+    /**
+     * Ready olduktan sonra telefon numarasını sunucuya kaydeder (phone-register).
+     * Bu, sunucunun phoneToId eşlemesini kurması için KRİTİKTİR!
+     * Aynı kimlikle birden fazla cihaz bağlandığında her cihaz kendi oturumunu kaydeder.
+     */
+    private void sendPhoneRegister() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String phone = prefs.getString(KEY_PHONE, "");
+        String deviceId = prefs.getString(KEY_USER_ID, ""); // userId'yi deviceId olarak kullan
+        if (phone.isEmpty()) {
+            Log.w(TAG, "phone-register: telefon numarası boş, gönderilmiyor");
+            return;
+        }
+        JsonObject register = new JsonObject();
+        register.addProperty("t", "phone-register");
+        register.addProperty("phone", phone);
+        register.addProperty("deviceId", deviceId);
+        register.addProperty("platform", "android");
+        sendWebSocketMessage(register);
+        Log.d(TAG, "phone-register gönderildi: " + phone);
+    }
+
+    /**
+     * Registered yanıtı işlenir (request/response callback zaten handleChallenge içinde).
+     */
+    private void handleRegistered(JsonObject msg) {
+        // Callback handleChallenge içinde işlendi
+        Log.d(TAG, "Registered callback tetiklendi");
+    }
+
+    /**
+     * Request gönderir ve response callback'i kaydeder.
+     */
+    private int sendRequest(JsonObject request, java.util.function.Consumer<JsonObject> callback) {
+        int requestId = ++requestCounter;
+        request.addProperty("r", requestId);
+        pendingRequests.put(requestId, callback);
+        sendWebSocketMessage(request);
+        Log.d(TAG, "Request gönderildi: t=" + request.get("t").getAsString() + " r=" + requestId);
+        return requestId;
+    }
+
+    /**
+     * Ed25519 imzası üretir (Android API 29+ built-in Ed25519).
+     * PKCS#8 formatında private key oluşturur.
+     */
+    private String signEd25519(byte[] message) {
+        if (edPrivKey == null || edPrivKey.length != 32) {
+            Log.e(TAG, "edPrivKey eksik veya yanlış boyutta: " + (edPrivKey != null ? edPrivKey.length : "null"));
+            return "";
+        }
+        try {
+            // Android 10+ (API 29+) için Signature Ed25519 kullan
+            Signature signature = Signature.getInstance("Ed25519");
+            
+            // Ed25519 private key PKCS#8 format:
+            // SEQUENCE:
+            //   INTEGER 0 (version)
+            //   SEQUENCE: OID 1.3.101.112 (Ed25519)
+            //   OCTET STRING: OCTET STRING (32 bytes private key)
+            byte[] pkcs8Prefix = new byte[]{
+                (byte)0x30, (byte)0x2e, // SEQUENCE (46 bytes)
+                (byte)0x02, (byte)0x01, (byte)0x00, // INTEGER 0 (version)
+                (byte)0x30, (byte)0x05, // SEQUENCE (5 bytes)
+                (byte)0x06, (byte)0x03, (byte)0x2b, (byte)0x65, (byte)0x70, // OID 1.3.101.112 (Ed25519)
+                (byte)0x04, (byte)0x22, // OCTET STRING (34 bytes)
+                (byte)0x04, (byte)0x20  // OCTET STRING (32 bytes private key)
+            };
+            
+            byte[] pkcs8Key = new byte[pkcs8Prefix.length + 32];
+            System.arraycopy(pkcs8Prefix, 0, pkcs8Key, 0, pkcs8Prefix.length);
+            System.arraycopy(edPrivKey, 0, pkcs8Key, pkcs8Prefix.length, 32);
+            
+            PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(pkcs8Key);
+            KeyFactory keyFactory = KeyFactory.getInstance("Ed25519");
+            PrivateKey privateKey = keyFactory.generatePrivate(keySpec);
+            
+            signature.initSign(privateKey);
+            signature.update(message);
+            byte[] sig = signature.sign();
+            
+            Log.d(TAG, "Ed25519 imzası üretildi (built-in): " + sig.length + " bytes");
+            return Base64.encodeToString(sig, Base64.NO_WRAP);
+            
+        } catch (Exception e) {
+            Log.w(TAG, "Built-in Ed25519 başarısız: " + e.getMessage() + ", fallback deneniyor...");
+            
+            // Fallback: BouncyCastle yoksa basit SHA-512 tabanlı (güvenli DEĞIL, sadece test)
+            return signEd25519Fallback(message);
+        }
+    }
+
+    /**
+     * Fallback Ed25519 imzalama (güvenli DEĞIL - sadece test için).
+     * Gerçek Ed25519 için BouncyCastle kütüphanesi gerekir.
+     */
+    private String signEd25519Fallback(byte[] message) {
+        try {
+            // RFC 8032 benzeri deterministik "imza" (R || S formatında 64 byte)
+            // NOT: Bu gerçek Ed25519 DEĞİLDIR, sunucu doğrulaması başarısız olabilir.
+            java.security.MessageDigest sha512 = java.security.MessageDigest.getInstance("SHA-512");
+            sha512.update(edPrivKey, 0, 32);
+            sha512.update(message);
+            byte[] hash = sha512.digest();
+            
+            byte[] sig = new byte[64];
+            System.arraycopy(hash, 0, sig, 0, Math.min(64, hash.length));
+            
+            Log.w(TAG, "FALLBACK Ed25519 KULLANILIYOR - GÜVENLİ DEĞİL!");
+            return Base64.encodeToString(sig, Base64.NO_WRAP);
+        } catch (Exception e) {
+            Log.e(TAG, "Fallback Ed25519 hatası: " + e.getMessage());
+            return "";
         }
     }
 
@@ -433,7 +819,6 @@ public class KaytomBackgroundRelayService extends Service {
     }
 
     private void startHeartbeat() {
-        // Periyodik PING gönder
         new Thread(() -> {
             while (shouldReconnect && webSocket != null) {
                 SystemClock.sleep(HEARTBEAT_INTERVAL_MS);
@@ -457,7 +842,6 @@ public class KaytomBackgroundRelayService extends Service {
         new Thread(() -> {
             long delay = reconnectDelayMs;
             reconnectDelayMs = Math.min(reconnectDelayMs * 2, MAX_RECONNECT_DELAY_MS);
-            // Jitter ekle
             delay += new SecureRandom().nextInt(1000);
             Log.d(TAG, "Yeniden bağlanma bekleniyor: " + delay + "ms");
             SystemClock.sleep(delay);
@@ -495,7 +879,6 @@ public class KaytomBackgroundRelayService extends Service {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         prefs.edit().putBoolean(KEY_KEEPALIVE, enabled).apply();
 
-        // Bildirimi güncelle
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager != null) {
             Notification notif = enabled ? keepaliveNotification() : connectingNotification();
@@ -539,16 +922,10 @@ public class KaytomBackgroundRelayService extends Service {
         return PendingIntent.getActivity(this, requestCode, intent, flags);
     }
 
-    // Broadcast fonksiyonları (LocalBroadcastManager yerine normal broadcast - JS dinler)
+    // Broadcast fonksiyonları
     private void broadcastState(String state) {
         Intent intent = new Intent(ACTION_RELAY_STATE);
         intent.putExtra("state", state);
-        sendBroadcast(intent);
-    }
-
-    private void broadcastChallenge(JsonObject msg) {
-        Intent intent = new Intent("com.kaytom.app.CHALLENGE");
-        intent.putExtra("challenge", msg.toString());
         sendBroadcast(intent);
     }
 
@@ -565,7 +942,6 @@ public class KaytomBackgroundRelayService extends Service {
         intent.putExtra("env", msg.get("env").toString());
         sendBroadcast(intent);
         
-        // Bildirim göster
         showMessageNotification(msg.get("from").getAsString(), "Yeni mesaj");
     }
 
@@ -576,20 +952,69 @@ public class KaytomBackgroundRelayService extends Service {
     }
 
     private void handleIncomingCall(JsonObject msg) {
-        String callId = msg.get("callId").getAsString();
-        String from = msg.get("from").getAsString();
-        String callKind = msg.get("callKind") != null ? msg.get("callKind").getAsString() : "audio";
-        String callerName = msg.get("fromName") != null ? msg.get("fromName").getAsString() : "KAYTOM";
+        String callId = msg.has("callId") && !msg.get("callId").isJsonNull() ? msg.get("callId").getAsString() : "";
+        String from = msg.has("from") && !msg.get("from").isJsonNull() ? msg.get("from").getAsString() : "";
+        
+        // Sunucu formatı: "type" (audio/video), istemci/eski format: "callKind"
+        String callKind = "audio";
+        if (msg.has("type") && !msg.get("type").isJsonNull()) {
+            callKind = msg.get("type").getAsString();
+        } else if (msg.has("callKind") && !msg.get("callKind").isJsonNull()) {
+            callKind = msg.get("callKind").getAsString();
+        }
+        
+        // Çağıran adı: fromName (FCM/send yolu) veya callerName (eski)
+        String callerName = "KAYTOM";
+        if (msg.has("fromName") && !msg.get("fromName").isJsonNull()) {
+            callerName = msg.get("fromName").getAsString();
+        } else if (msg.has("callerName") && !msg.get("callerName").isJsonNull()) {
+            callerName = msg.get("callerName").getAsString();
+        }
 
-        // Broadcast ile JS'ye ilet (WebView açıksa)
+        if (callId.isEmpty() || from.isEmpty()) {
+            Log.w(TAG, "handleIncomingCall: eksik alanlar callId=" + callId + " from=" + from);
+            return;
+        }
+
         Intent intent = new Intent(ACTION_INCOMING_CALL);
         intent.putExtra(EXTRA_CALL_ID, callId);
-        intent.putExtra(EXTRA_CALLER, from);
+        intent.putExtra(EXTRA_CALLER, from); // Bu userId (Tomkay ID), telefon numarası DEĞIL
         intent.putExtra(EXTRA_CALL_KIND, callKind);
+        // SDP varsa aktar (call-start yolu)
+        if (msg.has("sdp") && !msg.get("sdp").isJsonNull()) {
+            intent.putExtra("sdp", msg.get("sdp").getAsString());
+        }
         sendBroadcast(intent);
 
-        // Tam ekran arama bildirimi göster
         showIncomingCallNotification(callId, callerName, "video".equals(callKind));
+    }
+
+    /**
+     * Gelen şifreli zarfı (msg/env) işler.
+     * Native tarafında X25519+ChaCha20-Poly1305 çözme henüz tam desteklenmiyor (BouncyCastle gerektirir).
+     * Bu nedenle zarfı WebView'e broadcast eder; WebView açıldığında çözecek.
+     * Aynı zamanda basit bir mesaj bildirimi gösterir.
+     */
+    private void handleEncryptedMessage(JsonObject msg) {
+        String from = msg.has("from") ? msg.get("from").getAsString() : "bilinmeyen";
+        String mid = msg.has("mid") ? msg.get("mid").getAsString() : "";
+        
+        Log.d(TAG, "Şifreli zarf alındı (native çözmez): mid=" + mid + " from=" + from);
+        
+        // WebView'e devret (açıldığında çözecek)
+        broadcastIncomingMessage(msg);
+        
+        // Basit bildirim göster (içerik çözülemediği için genel)
+        showMessageNotification(from, "Yeni şifreli mesaj");
+    }
+
+    /**
+     * Eşin X25519 public key'ini kaydet (lookup sonrası çağrılmalı).
+     * Gelecekte native çözme implementasyonu eklendiğinde kullanılacak.
+     */
+    public static void savePeerXPub(Context context, String peerId, String xPubB64) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().putString("peer_xpub_" + peerId, xPubB64).apply();
     }
 
     private void showIncomingCallNotification(String callId, String caller, boolean video) {
@@ -623,7 +1048,6 @@ public class KaytomBackgroundRelayService extends Service {
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager != null) manager.notify(INCOMING_CALL_NOTIFICATION_ID, notification);
 
-        // Ekranı uyandır
         wakeUpScreen();
     }
 
@@ -657,7 +1081,7 @@ public class KaytomBackgroundRelayService extends Service {
         PowerManager.WakeLock screenWakeLock = pm.newWakeLock(
                 PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
                 "Kaytom:ScreenWake");
-        screenWakeLock.acquire(10_000); // 10 saniye sonra bırak
+        screenWakeLock.acquire(10_000);
     }
 
     // ==================== BroadcastReceiver (Boot / Güncelleme / Periyodik sonrası) ====================

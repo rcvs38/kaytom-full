@@ -1,0 +1,15 @@
+📲 KAYTOM Kurulum Rehberi (v1.0.18)
+Uygulamanın ekran kapalıyken bile aramaları ve mesajları sorunsuz alabilmesi için lütfen sırayla şu adımları uygula:
+1. Eski Sürüm Varsa Önce Kaldır
+• Telefonunda daha önceden yüklü eski bir KAYTOM uygulaması varsa önce onu kaldır (eğer uygulama içinden otomatik güncelleme penceresi çıktıysa doğrudan "Güncelle" demen yeterlidir).
+2. Uygulamayı İndir ve Kur
+• Gönderdiğim KAYTOM-GUNCEL.apk dosyasına dokun (veya şu bağlantıdan indir: github.com).
+• Telefon "Bilinmeyen kaynaklardan uygulama yüklemeye izin ver" uyarısı verirse Ayarlar → Bu kaynağa izin ver seçeneğini aç ve Yükle butonuna bas.
+3. İlk Açılış ve Numara Kaydı (Çok Önemli)
+• Kurulum bitince uygulamayı mutlaka bir kez aç.
+• Telefon numaranı başında ülke koduyla (+49..., +33..., +90... gibi, boşluksuz) gir ve 10–15 saniye bekle ki sunucuya kaydın tamamlansın.
+4. İzinleri ve Pil Ayarını Aç (Ekran Kapalıyken Çalması İçin Şart)
+• Açılışta sorulan Bildirim, Mikrofon, Kamera ve Tam Ekran Bildirim izinlerinin tamamına İzin Ver de.
+• Uygulama içindeki Ayarlar → Pil & Arka Plan Koruması bölümüne girip pil kullanımını Kısıtlama Yok (Sınırsız) olarak işaretle.
+• Üst bildirim çubuğunda "Arka planda çalışıyor · aramalar hazır" bildirimini gördüğünde kurulum tamamlanmıştır.
+(Not: Bilgisayara kurmak istersen KAYTOM-Setup-1.0.18.exe dosyasına sağ tıklayıp Özellikler → Engellemeyi Kaldır → Tamam dedikten sonra çift tıklayarak kurabilirsin; SmartScreen çıkarsa "Ek bilgi → Yine de çalıştır" seçmen yeterlidir.)

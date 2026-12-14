@@ -191,6 +191,8 @@ export interface MessageMeta {
   editedAt?: string
   /** Süreli mesaj: bu andan sonra her iki tarafta da silinir. */
   expiresAt?: string
+  /** Emoji tepkileri: emoji -> Telefon numaraları (yalnızca rakamlar) dizisi. */
+  reactions?: Record<string, string[]>
   poll?: PollData
   contact?: SharedContact
   event?: EventData

@@ -205,6 +205,8 @@ export interface AppContextValue extends AppState {
   deleteMessage: (messageId: string, forEveryone: boolean) => Promise<void>
   /** Gönderilen mesajı ilk 15 dakika içinde düzenler. */
   editMessage: (messageId: string, body: string) => Promise<void>
+  /** Mesaja emoji tepkisi ekler/kaldırır. */
+  sendReaction: (messageId: string, emoji: string, add: boolean) => Promise<void>
   /** Anket oyu (boş liste = oyu geri çek). */
   votePoll: (messageId: string, optionIds: string[]) => Promise<void>
   /** Etkinlik katılım yanıtı. */
@@ -2200,6 +2202,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [broadcastUpdate, scheduleRefresh],
   )
 
+  const sendReaction = useCallback(
+    async (messageId: string, emoji: string, add: boolean) => {
+      const me = stateRef.current.me
+      const target = stateRef.current.messages.find((message) => message.id === messageId)
+      if (!me || !target) return
+      const meta: MessageMeta = { ...(target.meta ?? {}), reactions: { ...(target.meta?.reactions ?? {}) } }
+      const phones = meta.reactions?.[emoji] ?? []
+      const voterPhone = phoneDigits(ownPhone())
+      const idx = phones.indexOf(voterPhone)
+      if (!add) {
+        if (idx >= 0) phones.splice(idx, 1)
+      } else if (idx < 0) {
+        phones.push(voterPhone)
+      }
+      if (phones.length === 0) delete meta.reactions![emoji]
+      else meta.reactions![emoji] = phones
+      await supabase.from('messages').update({ meta }).eq('id', messageId)
+      broadcastUpdate(target.conversationId, 'reaction', messageId, { emoji, add })
+      scheduleRefresh()
+    },
+    [broadcastUpdate, scheduleRefresh],
+  )
+
   const ownVoterKey = useCallback(() => phoneDigits(ownPhone()), [ownPhone])
 
   const votePoll = useCallback(
@@ -2349,6 +2374,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
         changes = { meta, attachment: null }
       } else if (op === 'location' && fromSender && data.location && row.location?.live) {
         changes = { location: { ...row.location, ...data.location } }
+      } else if (op === 'reaction' && meta.reactions) {
+        // Tepki ekle/kaldır: emoji -> telefon numaraları
+        const emoji = String(data.emoji ?? '')
+        if (emoji) {
+          const reactions = { ...meta.reactions }
+          const phones = reactions[emoji] ?? []
+          const voterPhone = phoneDigits(envelope.from.phone)
+          const idx = phones.indexOf(voterPhone)
+          if (data.add === false || (data.add !== true && idx >= 0)) {
+            // Tepkiyi kaldır
+            if (idx >= 0) phones.splice(idx, 1)
+          } else if (idx < 0) {
+            // Tepkiyi ekle
+            phones.push(voterPhone)
+          }
+          if (phones.length === 0) delete reactions[emoji]
+          else reactions[emoji] = phones
+          meta.reactions = reactions
+          changes = { meta }
+        }
       }
       if (!changes) return
       await supabase.from('messages').update(changes).eq('id', id)
@@ -3346,6 +3391,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       stopLiveLocation,
       deleteMessage,
       editMessage,
+      sendReaction,
       votePoll,
       answerEvent,
       consumeViewOnce,
@@ -3411,6 +3457,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       stopLiveLocation,
       deleteMessage,
       editMessage,
+      sendReaction,
       votePoll,
       answerEvent,
       consumeViewOnce,

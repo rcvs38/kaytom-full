@@ -29,7 +29,7 @@ interface Props {
 
 export function MessageBubble({ message, conversation, onReply, onMedia, onEdit }: Props) {
   const { t, i18n } = useTranslation()
-  const { me, users, messages, deleteMessage } = useApp()
+  const { me, users, messages, deleteMessage, sendReaction } = useApp()
   const prefs = useChatPrefs()
   const [menuOpen, setMenuOpen] = useState(false)
   const [playing, setPlaying] = useState(false)
@@ -70,6 +70,13 @@ export function MessageBubble({ message, conversation, onReply, onMedia, onEdit 
     !viewOnce &&
     Date.now() - Date.parse(message.createdAt) <= EDIT_WINDOW_MS
   const expiresAt = message.meta?.expiresAt
+  
+  const reactions = message.meta?.reactions ?? {}
+  const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏']
+  const myPhoneDigits = me?.phone ? String(me.phone).replace(/\D/g, '') : ''
+  
+  const getReactionCount = (emoji: string) => (reactions[emoji]?.length ?? 0)
+  const hasMyReaction = (emoji: string) => reactions[emoji]?.includes(myPhoneDigits) ?? false
 
   // E2EE zarfını düz metne çöz; çeviri, sesli okuma ve kopyalama hep çözülmüş metni kullanır.
   useEffect(() => {
@@ -448,6 +455,35 @@ export function MessageBubble({ message, conversation, onReply, onMedia, onEdit 
           </div>
         </div>
 
+        {/* Reactions display */}
+        {!isDeleted && Object.keys(reactions).length > 0 && (
+          <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+            {Object.entries(reactions)
+              .sort(([, a], [, b]) => b.length - a.length)
+              .map(([emoji, phones]) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => void sendReaction(message.id, emoji, !hasMyReaction(emoji))}
+                  className={cn(
+                    'flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition',
+                    hasMyReaction(emoji)
+                      ? mine
+                        ? 'bg-white/30 text-white'
+                        : 'bg-brand/20 text-brand'
+                      : mine
+                        ? 'bg-white/10 text-white/70 hover:bg-white/20'
+                        : 'bg-surface text-muted hover:bg-hoverbg'
+                  )}
+                  aria-label={`${emoji} ${phones.length} ${t('chat.reactions')}`}
+                >
+                  <span>{emoji}</span>
+                  {phones.length > 0 ? <span className="text-[10px]">{phones.length}</span> : null}
+                </button>
+              ))}
+          </div>
+        )}
+
         {!isDeleted && (
           <button
             type="button"
@@ -504,6 +540,33 @@ export function MessageBubble({ message, conversation, onReply, onMedia, onEdit 
                   <Trash2 className="h-4 w-4" /> {t('chat.deleteForEveryone')}
                 </button>
               )}
+              <div className="border-t border-line my-1" />
+              <div className="px-2 py-1 text-[11px] font-semibold text-muted">{t('chat.reactions')}</div>
+              <div className="px-1 flex flex-wrap gap-1">
+                {REACTION_EMOJIS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    className={cn(
+                      'flex items-center gap-1 rounded-full px-2 py-1 text-base transition',
+                      hasMyReaction(emoji)
+                        ? mine
+                          ? 'bg-white/30 text-white'
+                          : 'bg-brand/20 text-brand'
+                        : mine
+                          ? 'bg-white/10 hover:bg-white/20'
+                          : 'bg-surface hover:bg-hoverbg'
+                    )}
+                    onClick={() => {
+                      void sendReaction(message.id, emoji, !hasMyReaction(emoji))
+                      setMenuOpen(false)
+                    }}
+                  >
+                    <span>{emoji}</span>
+                    {getReactionCount(emoji) > 0 && <span className="text-[10px]">{getReactionCount(emoji)}</span>}
+                  </button>
+                ))}
+              </div>
             </div>
           </>
         )}

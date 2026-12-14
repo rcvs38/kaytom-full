@@ -14,7 +14,7 @@ interface KaytomRelayPlugin {
   start(): Promise<RelayInfo>
   stop(): Promise<void>
   info(): Promise<RelayInfo>
-  saveBackgroundCredentials(options: { userId: string; phone: string; relayUrl: string; edPub: string; xPub: string; keepalive: boolean }): Promise<void>
+  saveBackgroundCredentials(options: { userId: string; phone: string; relayUrl: string; edPub: string; edPriv: string; xPub: string; xPriv: string; keepalive: boolean; ntfyTopic?: string }): Promise<void>
 }
 
 const nativeRelay = registerPlugin<KaytomRelayPlugin>('KaytomRelay')
@@ -55,12 +55,15 @@ export async function saveBackgroundRelayCredentials(
   phone: string,
   relayUrl: string,
   edPub: string,
+  edPriv: string,
   xPub: string,
-  keepalive: boolean
+  xPriv: string,
+  keepalive: boolean,
+  ntfyTopic?: string
 ): Promise<void> {
   if (!Capacitor.isNativePlatform()) return
   try {
-    await nativeRelay.saveBackgroundCredentials({ userId, phone, relayUrl, edPub, xPub, keepalive })
+    await nativeRelay.saveBackgroundCredentials({ userId, phone, relayUrl, edPub, edPriv, xPub, xPriv, keepalive, ntfyTopic })
   } catch {
     /* native eklenti yok veya hata */
   }

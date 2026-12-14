@@ -206,14 +206,15 @@ function preferredVideoCodecs(): RtpCodecCapability[] {
     const capabilities = RTCRtpSender.getCapabilities?.('video')
     if (!capabilities) return []
     const byName = (name: string) => capabilities.codecs.filter((codec) => codec.mimeType.toLowerCase().includes(name))
-    return [...byName('h264'), ...byName('vp8'), ...byName('vp9'), ...capabilities.codecs]
+    // AV1 → VP9 → H264 → VP8 sırası (maksimum kalite ve verimlilik)
+    return [...byName('av1'), ...byName('vp9'), ...byName('h264'), ...byName('vp8'), ...capabilities.codecs]
   } catch {
     return []
   }
 }
 
 /** Video göndericisine ABR + degradation tercihini uygular. */
-function applySenderBitratePolicy(peer: RTCPeerConnection, initialMaxBps = 1_500_000): void {
+function applySenderBitratePolicy(peer: RTCPeerConnection, initialMaxBps = 8_000_000): void {
   peer.getTransceivers().forEach((transceiver) => {
     if (transceiver.direction === 'inactive' || transceiver.direction === 'recvonly') return
     const sender = transceiver.sender
@@ -230,6 +231,9 @@ function applySenderBitratePolicy(peer: RTCPeerConnection, initialMaxBps = 1_500
       if (!parameters.encodings || parameters.encodings.length === 0) parameters.encodings = [{}]
       parameters.encodings.forEach((encoding) => {
         encoding.maxBitrate = initialMaxBps
+        // 1080p / 60fps hedefi için çözünürlük ve kare hızı kısıtlamaları
+        encoding.scaleResolutionDownBy = 1.0
+        encoding.maxFramerate = 60
       })
       sender.setParameters(parameters).catch(() => undefined)
     } catch {
@@ -247,16 +251,18 @@ function applySenderBitratePolicy(peer: RTCPeerConnection, initialMaxBps = 1_500
 /** Seçili candidate-pair üzerinden çıkış bant genişliğine göre maxBitrate uyarla. */
 function adaptBitrateToNetwork(peer: RTCPeerConnection, availableBps: number): void {
   if (availableBps <= 0) return
-  const cap = Math.max(150_000, Math.min(2_500_000, Math.round(availableBps * 0.8)))
+  // 4000-8000 kbps aralığında (4_000_000 - 8_000_000 bps)
+  const cap = Math.max(4_000_000, Math.min(8_000_000, Math.round(availableBps * 0.8)))
   peer.getSenders().forEach((sender) => {
     if (sender.track?.kind !== 'video') return
     try {
       const parameters = sender.getParameters()
       if (!parameters.encodings?.length) return
       const current = parameters.encodings[0].maxBitrate ?? 0
-      if (current === 0 || Math.abs(current - cap) > 150_000) {
+      if (current === 0 || Math.abs(current - cap) > 300_000) {
         parameters.encodings.forEach((encoding) => {
           encoding.maxBitrate = cap
+          encoding.maxFramerate = 60
         })
         sender.setParameters(parameters).catch(() => undefined)
       }
@@ -569,8 +575,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
     await ensureCallPermissions(kind)
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('media_unavailable')
     const acquisition = navigator.mediaDevices.getUserMedia({
-      audio: true,
-      video: kind === 'video',
+      audio: {
+        sampleRate: 48000,
+        channelCount: 2,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+      video: kind === 'video' ? {
+        width: { ideal: 1920, max: 1920 },
+        height: { ideal: 1080, max: 1080 },
+        frameRate: { ideal: 60, max: 60 },
+        facingMode: cameraFacingRef.current,
+      } : false,
     })
     let stream: MediaStream
     try {

@@ -7,6 +7,7 @@ import { setChatPrefs, useChatPrefs } from '../lib/chatPrefs'
 import { TRANSLATION_LANGUAGES } from '../lib/languages'
 import { requestNotificationPermission } from '../lib/notifications'
 import { clearPin, hasPin, isBiometricAvailable, lockApp, registerBiometricCredential, setPin, setSecurityPrefs, useSecurityPrefs } from '../lib/security'
+import { revokeAllDevicesAndRotateKeys } from '../lib/kx/accountSecurity'
 import { secureGet, secureRemove, secureSet, secureStorageBackend } from '../lib/secureStore'
 import { defaultTurnUserConfig, refreshIceServers, type TurnUserConfig } from '../lib/iceConfig'
 import { ensureFirewall, getFirewallStatus, type FirewallStatus } from '../lib/firewall'
@@ -82,6 +83,7 @@ export function SettingsPanel({ open, onClose, onAdmin, onQr }: Props) {
   const [stunUrls, setStunUrls] = useState(turnDefaults.stunUrls.join('\n'))
   const [firewall, setFirewall] = useState<FirewallStatus>({ supported: false, enabled: false, rule: '', port: 47832, state: 'unsupported' })
   const [appVersion, setAppVersion] = useState('')
+  const [ntfyTopic, setNtfyTopic] = useState(() => localStorage.getItem('kaytom_ntfy_topic') || '')
 
   useEffect(() => {
     void cachedCurrentVersion().then(setAppVersion).catch(() => undefined)
@@ -511,6 +513,24 @@ export function SettingsPanel({ open, onClose, onAdmin, onQr }: Props) {
 
         <div className="mt-3 rounded-xl bg-hoverbg p-3">
           <span className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-muted">
+            <ShieldOff className="h-3.5 w-3.5" /> {t('security.deviceRevoke')}
+          </span>
+          <p className="mb-2 text-[11px] leading-5 text-muted">{t('security.deviceRevokeHint')}</p>
+          <button
+            type="button"
+            className="btn-ghost border border-rose-500/40 text-rose-500 w-full"
+            onClick={async () => {
+              if (window.confirm(t('security.deviceRevokeConfirm'))) {
+                await revokeAllDevicesAndRotateKeys()
+              }
+            }}
+          >
+            <LogOut className="h-4 w-4" /> {t('security.deviceRevokeAction')}
+          </button>
+        </div>
+
+        <div className="mt-3 rounded-xl bg-hoverbg p-3">
+          <span className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-muted">
             <Server className="h-3.5 w-3.5" /> {t('security.storage')}
           </span>
           <p className="text-[11px] text-muted">{t('security.storageBackend')}: <span className="font-semibold">{storageBackend}</span></p>
@@ -638,6 +658,30 @@ export function SettingsPanel({ open, onClose, onAdmin, onQr }: Props) {
           {t('admin.open')}
         </button>
       )}
+
+      <Section title={t('settings.batterySection')}>
+        <p className="mb-2 text-xs leading-5 text-muted">{t('settings.batteryHint')}</p>
+        <label className="block">
+          <span className="mb-1 block text-xs font-semibold text-muted">{t('settings.ntfyTopic')}</span>
+          <input
+            className="input text-xs"
+            value={ntfyTopic}
+            onChange={(event) => setNtfyTopic(event.target.value)}
+            placeholder="https://ntfy.sh/my-topic veya my-topic"
+          />
+          <p className="mt-1 text-[11px] leading-4 text-muted">{t('settings.ntfyHint')}</p>
+        </label>
+        <button
+          type="button"
+          className="btn-ghost mt-2 border border-line"
+          onClick={() => {
+            localStorage.setItem('kaytom_ntfy_topic', ntfyTopic)
+            show(t('common.success'), 'success')
+          }}
+        >
+          {t('common.save')}
+        </button>
+      </Section>
 
       <Section title={t('settings.relayTitle')}>
         <p className="mb-2 text-xs leading-5 text-muted">{t('settings.relayHint')}</p>

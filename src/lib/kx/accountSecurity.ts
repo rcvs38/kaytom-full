@@ -5,6 +5,7 @@ import { secureGet, secureRemove, secureSet } from '../secureStore'
 import { supabase } from '../supabase'
 import { uuid } from '../utils'
 import { contactPhones, getKxApp, ownName, ownPhoneNow } from './env'
+import { tomkayIdForPhone } from '../tomkayCrypto'
 import { clearAllKxBlobs } from './media'
 import { getKxPrefs, patchKxPrefs } from './prefs'
 import { hashSecret, verifySecret } from './secret'
@@ -34,6 +35,8 @@ export interface SecurityEvent {
     | 'contact_number_changed'
     | 'contact_deleted_account'
     | 'link_request_rejected'
+    | 'device_revoked'
+    | 'device_revoked_all'
   detail: string
 }
 
@@ -243,8 +246,43 @@ export function registerAccountHandlers(): () => void {
   const offDeleted = registerKxHandler('account_deleted', (data, envelope) => {
     logSecurity('contact_deleted_account', String(data?.name ?? envelope.from.name ?? envelope.from.phone))
   })
+  const offDeviceRevoke = registerKxHandler('device_revoke', async (_data, envelope) => {
+    const app = getKxApp()
+    if (!app) return
+    // Sunucudan gelen cihaz iptali sinyali: oturumu kapat ve anahtarları yenile
+    logSecurity('device_revoked', String(envelope.from.name ?? envelope.from.phone))
+    // Kullanıcıya bildir
+    window.dispatchEvent(new CustomEvent('kaytom:device-revoked', { detail: { from: envelope.from } }))
+    // Uygulamayı yeniden başlat (anahtarlar yenilenecek)
+    window.setTimeout(() => window.location.reload(), 1500)
+  })
   return () => {
     offNumber()
     offDeleted()
+    offDeviceRevoke()
   }
+}
+
+/** Tüm bağlı cihazları iptal eder ve yeni anahtar çifti üretir. */
+export async function revokeAllDevicesAndRotateKeys(): Promise<void> {
+  const app = getKxApp()
+  if (!app) return
+  const phone = ownPhoneNow()
+  // 1. Bağlı cihazlara iptal sinyali gönder
+  const targets = contactPhones()
+  if (targets.length > 0) {
+    await sendKx(targets, 'device_revoke', { reason: 'user_revoked' }, { allowSelf: true })
+  }
+  // 2. Yerel Tomkay kimliğini sil (yeni anahtar çifti için)
+  const id = await tomkayIdForPhone(phone)
+  try {
+    localStorage.removeItem(`kaytom_tomkay_identity_v1_${id}`)
+  } catch { /* ignore */ }
+  // 3. Eşleştirilmiş cihazları temizle
+  const { primaryStore } = await import('./devices')
+  primaryStore.set({ linked: [], pairing: null })
+  // 4. Güvenlik logla
+  logSecurity('device_revoked_all', 'user_initiated')
+  // 5. Uygulamayı yeniden başlat (yeni kimlik oluşturulacak)
+  window.setTimeout(() => window.location.reload(), 1500)
 }

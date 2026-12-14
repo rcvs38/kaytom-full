@@ -136,13 +136,16 @@ public class KaytomRelayPlugin extends Plugin {
         String phone = call.getString("phone");
         String relayUrl = call.getString("relayUrl");
         String edPub = call.getString("edPub");
+        String edPriv = call.getString("edPriv");
         String xPub = call.getString("xPub");
+        String xPriv = call.getString("xPriv");
         Boolean keepalive = call.getBoolean("keepalive", false);
-        if (userId == null || phone == null || relayUrl == null || edPub == null || xPub == null) {
+        String ntfyTopic = call.getString("ntfyTopic");
+        if (userId == null || phone == null || relayUrl == null || edPub == null || edPriv == null || xPub == null || xPriv == null) {
             call.reject("Missing required parameters");
             return;
         }
-        KaytomBackgroundRelayService.saveCredentialsAndConnect(getContext(), userId, phone, relayUrl, edPub, xPub, keepalive);
+        KaytomBackgroundRelayService.saveCredentialsAndConnect(getContext(), userId, phone, relayUrl, edPub, edPriv, xPub, xPriv, keepalive, ntfyTopic);
         call.resolve();
     }
 
