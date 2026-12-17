@@ -929,6 +929,8 @@ function start(port, dbFile) {
         // Çevrimdışıysa veya çağrı sinyaliyse FCM push gönder.
         const fcmToken = db.fcm[receiverId];
         const hintIn = (m.hint && typeof m.hint === 'object') ? m.hint : {};
+        // Gönderenin telefon numarasını al (phone-register sırasında kaydedilir).
+        const fromPhone = db.users[ws.id]?.phone || db.phones[ws.id] || '';
         // isCall, FCM token olmayan çevrimdışı kullanıcı dalında da kullanılıyor;
         // bu yüzden blok dışında tanımlanır (eski kod ReferenceError veriyordu).
         const isCall = hintIn.kind === 'call' || hintIn.type === 'call';
@@ -938,6 +940,7 @@ function start(port, dbFile) {
             kind: 'call',
             from: ws.id,
             fromName: String(hintIn.fromName || '').slice(0, 60),
+            fromPhone: fromPhone,
             priority: 'high',
             title: hintIn.fromName ? 'Incoming call from ' + String(hintIn.fromName).slice(0, 40) : 'Incoming Call',
             body: hintIn.callKind === 'video' ? 'Incoming video call' : 'Incoming voice call',
@@ -955,6 +958,8 @@ function start(port, dbFile) {
             type: 'message',
             kind: 'message',
             from: ws.id,
+            fromName: String(hintIn.fromName || '').slice(0, 60),
+            fromPhone: fromPhone,
             priority: 'high',
             title: hintIn.fromName ? String(hintIn.fromName).slice(0, 40) : 'New Message',
             body: 'You have a new message',
@@ -1078,11 +1083,13 @@ function start(port, dbFile) {
             || db.users[ws.id]?.name
             || db.phones[ws.id]
             || '';
+          const fromPhone = db.users[ws.id]?.phone || db.phones[ws.id] || '';
           const hint = {
             type: 'call',
             kind: 'call',
             from: ws.id,
             fromName: callerName,
+            fromPhone: fromPhone,
             priority: 'high',
             title: 'Incoming ' + (callData.type === 'video' ? 'Video' : 'Voice') + ' Call',
             body: 'Incoming ' + (callData.type === 'video' ? 'video' : 'voice') + ' call' + (callerName ? ' from ' + callerName : ''),

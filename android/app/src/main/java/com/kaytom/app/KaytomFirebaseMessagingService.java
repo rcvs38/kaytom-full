@@ -38,8 +38,9 @@ public class KaytomFirebaseMessagingService extends FirebaseMessagingService {
         String type = payload.optString("type", "");
         String callId = payload.optString("callId", "");
         String fromName = payload.optString("fromName", "");
+        String fromPhone = payload.optString("fromPhone", "");
         // Sunucu FCM v1 "from" ayrılmış anahtarını kullanamıyor; arayan kimliği
-        // "caller" başlığında gelir (geriye dönük uyum için "from" da denenir).
+        // "caller" başlığında gelir (geriye dönuk uyum için "from" da denenir).
         if (fromName.isEmpty()) fromName = payload.optString("caller", "");
         if (fromName.isEmpty()) fromName = payload.optString("from", "");
         boolean video = "video".equals(payload.optString("callKind", ""))
@@ -51,10 +52,13 @@ public class KaytomFirebaseMessagingService extends FirebaseMessagingService {
             // niyetinin güvenilir açılması için kısa bir partial wake lock al.
             wakeForIncomingCall();
             startCallForegroundService();
-            KaytomCallService.showIncoming(this, callId, fromName, video);
+            KaytomCallService.showIncoming(this, callId, fromName, fromPhone, video);
             return;
         }
-        showMessage(payload.optString("fromName", "KAYTOM"), payload.optString("preview", "Yeni KAYTOM mesajı"));
+        // Mesaj bildiriminde gönderici adı/numarasını göster
+        String msgTitle = fromName.isEmpty() ? "KAYTOM" : fromName;
+        String msgBody = fromPhone.isEmpty() ? payload.optString("preview", "Yeni KAYTOM mesajı") : fromPhone + ": " + payload.optString("preview", "");
+        showMessage(msgTitle, msgBody);
     }
 
     @Override

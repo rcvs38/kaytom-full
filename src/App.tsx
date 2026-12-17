@@ -150,7 +150,7 @@ export default function App() {
     }
   }, [activeId])
 
-  // Derin bağlantılar: arama bağlantısı ve kanal bağlantısı.
+  // Derin bağlantılar: arama bağlantısı, kanal bağlantısı ve gelen arama bildirimi.
   const handleLink = useCallback(
     (raw: string) => {
       if (/^kaytom:\/\/channel\//i.test(raw) || raw.startsWith('KAYTOM:CHANNEL:v1:')) {
@@ -160,6 +160,16 @@ export default function App() {
           show(t('kx.channels.followed'), 'success')
           setTab('updates')
         }
+        return
+      }
+      // Gelen arama bildirimi URL'si: kaytom://call/<callId>?kind=video&callerName=...&callerPhone=...
+      // Bu bir "arama bağlantısı" DEĞIL, sadece uygulamayı açarak normal sinyal akışının
+      // (invite sinyali) işlemesine izin vermek için kullanılır.
+      if (/^kaytom:\/\/call\/[A-Za-z0-9_-]+(\?.*)?$/i.test(raw)) {
+        setActiveId(null)
+        setTab('calls')
+        // incomingCallLink'i ayarlama - joinLinkCall çağrılmasın.
+        // Normal Tomkay sinyal akışı invite'i işleyecek ve CallOverlay'i gösterecek.
         return
       }
       if (parseCallLink(raw)) {

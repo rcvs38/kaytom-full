@@ -125,12 +125,26 @@ public class KaytomCallService extends Service {
         return flags;
     }
 
-    private static PendingIntent openAppIntent(Context context, int requestCode) {
-        Intent intent = new Intent(context, MainActivity.class);
+    private static PendingIntent openAppIntent(Context context, int requestCode, String callId, String callerName, String callerPhone, boolean video) {
+        // kaytom://call/... URL şeması kullan - Capacitor App plugin bu URL'yi yakalar
+        // ve JS tarafına appUrlOpen olayı olarak iletir.
+        StringBuilder url = new StringBuilder("kaytom://call/");
+        url.append(callId);
+        url.append("?kind=").append(video ? "video" : "audio");
+        if (callerName != null && !callerName.trim().isEmpty()) {
+            url.append("&callerName=").append(Uri.encode(callerName));
+        }
+        if (callerPhone != null && !callerPhone.trim().isEmpty()) {
+            url.append("&callerPhone=").append(Uri.encode(callerPhone));
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.toString()));
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        intent.putExtra("kaytom_open", "call");
-        intent.putExtra("kaytom_call", true);
         return PendingIntent.getActivity(context, requestCode, intent, pendingIntentFlags());
+    }
+    
+    /** Geriye dönük uyumluluk için eski imza. */
+    private static PendingIntent openAppIntent(Context context, int requestCode) {
+        return openAppIntent(context, requestCode, "", "", "", false);
     }
 
     public static Notification ongoingNotification(Context context) {
@@ -164,18 +178,20 @@ public class KaytomCallService extends Service {
                 .build();
     }
 
-    public static void showIncoming(Context context, String callId, String caller, boolean video) {
+    public static void showIncoming(Context context, String callId, String callerName, String callerPhone, boolean video) {
         ensureChannel(context);
         // Özel ses seçildiyse sürümlü kanal, değilse temel kanal kullanılır.
         // Kanal sesi (setSound) kilitli ekranda bile seçilen tonu çalar.
         String channelId = callSoundChannelId(context);
-        PendingIntent open = openAppIntent(context, 9111);
+        PendingIntent open = openAppIntent(context, 9111, callId, callerName, callerPhone, video);
         String title = video ? "Gelen görüntülü arama" : "Gelen sesli arama";
-        String text = caller == null || caller.trim().isEmpty() ? "KAYTOM" : caller;
+        // Öncelik: görünen isim > telefon numarası > "KAYTOM"
+        String displayText = callerName != null && !callerName.trim().isEmpty() ? callerName :
+                             (callerPhone != null && !callerPhone.trim().isEmpty() ? callerPhone : "KAYTOM");
         Notification notification = new NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle(title)
-                .setContentText(text)
+                .setContentText(displayText)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setCategory(Notification.CATEGORY_CALL)
@@ -190,6 +206,13 @@ public class KaytomCallService extends Service {
         NotificationManager manager =
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager != null) manager.notify(INCOMING_NOTIFICATION_ID, notification);
+    }
+
+    /**
+     * Eski çağrı uyumluluğu için (parametresiz callerPhone).
+     */
+    public static void showIncoming(Context context, String callId, String caller, boolean video) {
+        showIncoming(context, callId, caller, "", video);
     }
 
     public static void hideIncoming(Context context) {

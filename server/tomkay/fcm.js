@@ -112,6 +112,8 @@ function cleanHint(hint) {
   data.caller = text(hint.from || hint.caller, 80);
   // Görünen arayan adı (varsa) — istemci "caller" yerine bunu gösterir.
   if (hint.fromName) data.fromName = text(hint.fromName, 80);
+  // Gönderenin telefon numarası (E.164) — istemci rehber/eşleşme için kullanır.
+  if (hint.fromPhone) data.fromPhone = text(hint.fromPhone, 40);
   if (hint.title) data.title = text(hint.title, 80);
   if (hint.body) data.body = text(hint.body, 160);
   if (hint.priority) data.prio = text(hint.priority, 10);

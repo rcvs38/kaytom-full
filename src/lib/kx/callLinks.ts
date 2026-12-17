@@ -80,7 +80,49 @@ export function buildCallLink(record: CallLinkRecord): string {
   return `${LINK_PREFIX}${toBase64Url(payload)}`
 }
 
+/**
+ * Gelen arama bildirimi URL'si: `kaytom://call/<callId>?kind=video&callerName=...&callerPhone=...`
+ * Bu format, FCM/native bildiriminden açıldığında kullanılır.
+ */
+export function parseIncomingCallUrl(value: string): CallLinkInfo | null {
+  try {
+    const trimmed = value.trim()
+    if (!trimmed.toLowerCase().startsWith(LINK_PREFIX)) return null
+    const afterPrefix = trimmed.slice(LINK_PREFIX.length)
+    const [callIdPart, queryString] = afterPrefix.split('?')
+    const callId = callIdPart.split(/[#\s]/)[0]
+    if (!callId) return null
+    
+    let kind: CallKind = 'audio'
+    let callerName = ''
+    let callerPhone = ''
+    
+    if (queryString) {
+      const params = new URLSearchParams(queryString)
+      const kindParam = params.get('kind')
+      if (kindParam === 'video') kind = 'video'
+      callerName = params.get('callerName') ?? ''
+      callerPhone = params.get('callerPhone') ?? ''
+    }
+    
+    return {
+      id: callId,
+      kind,
+      hostPhone: callerPhone,
+      hostName: callerName,
+      title: '',
+    }
+  } catch {
+    return null
+  }
+}
+
 export function parseCallLink(value: string): CallLinkInfo | null {
+  // Önce yeni incoming call URL formatını dene
+  const incoming = parseIncomingCallUrl(value)
+  if (incoming) return incoming
+  
+  // Eski base64 format
   try {
     const trimmed = value.trim()
     let encoded = trimmed

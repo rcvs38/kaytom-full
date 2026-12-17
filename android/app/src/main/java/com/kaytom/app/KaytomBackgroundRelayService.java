@@ -413,6 +413,14 @@ public class KaytomBackgroundRelayService extends Service {
         boolean savedKeepalive = prefs.getBoolean(KEY_KEEPALIVE, false);
         String savedNtfyTopic = prefs.getString(KEY_NTFY_TOPIC, "");
 
+        Log.d(TAG, "loadCredentialsAndConnect: userId=" + (userId.isEmpty() ? "BOŞ" : "DOLU") + 
+                     " phone=" + (phone.isEmpty() ? "BOŞ" : "DOLU") + 
+                     " relayUrl=" + (relayUrl.isEmpty() ? "BOŞ" : relayUrl) + 
+                     " edPub=" + (edPub.isEmpty() ? "BOŞ" : "DOLU") + 
+                     " edPriv=" + (edPriv.isEmpty() ? "BOŞ" : "DOLU") + 
+                     " xPub=" + (xPub.isEmpty() ? "BOŞ" : "DOLU") + 
+                     " xPriv=" + (xPriv.isEmpty() ? "BOŞ" : "DOLU"));
+
         if (userId.isEmpty() || phone.isEmpty() || relayUrl.isEmpty() || edPub.isEmpty() || edPriv.isEmpty() || xPub.isEmpty() || xPriv.isEmpty()) {
             Log.w(TAG, "Kimlik bilgileri eksik, bağlantı bekleniyor...");
             // WebView'den kaydedilecek, o zaman bağlanacak
@@ -461,6 +469,7 @@ public class KaytomBackgroundRelayService extends Service {
      * WebView'den (JS) çağrılır: Kimlik bilgilerini kaydet ve bağlan.
      */
     public static void saveCredentialsAndConnect(Context context, String userId, String phone, String relayUrl, String edPub, String edPriv, String xPub, String xPriv, boolean keepalive, String ntfyTopic) {
+        Log.d(TAG, "saveCredentialsAndConnect: userId=" + userId + " phone=" + phone + " relayUrl=" + relayUrl);
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         prefs.edit()
                 .putString(KEY_USER_ID, userId)
@@ -942,7 +951,16 @@ public class KaytomBackgroundRelayService extends Service {
         intent.putExtra("env", msg.get("env").toString());
         sendBroadcast(intent);
         
-        showMessageNotification(msg.get("from").getAsString(), "Yeni mesaj");
+        // Gönderen adı/telefonu varsa kullan, yoksa placeholder
+        String senderName = "";
+        String senderPhone = "";
+        if (msg.has("fromName") && !msg.get("fromName").isJsonNull()) {
+            senderName = msg.get("fromName").getAsString();
+        }
+        if (msg.has("fromPhone") && !msg.get("fromPhone").isJsonNull()) {
+            senderPhone = msg.get("fromPhone").getAsString();
+        }
+        showMessageNotification(msg.get("from").getAsString(), senderName, senderPhone, "Yeni mesaj");
     }
 
     private void broadcastLookup(JsonObject msg) {
@@ -970,6 +988,16 @@ public class KaytomBackgroundRelayService extends Service {
         } else if (msg.has("callerName") && !msg.get("callerName").isJsonNull()) {
             callerName = msg.get("callerName").getAsString();
         }
+        
+        // Çağıran telefonu: fromPhone (FCM/send yolu) - Tomkay ID'den çözmeye çalış
+        String callerPhone = "";
+        if (msg.has("fromPhone") && !msg.get("fromPhone").isJsonNull()) {
+            callerPhone = msg.get("fromPhone").getAsString();
+        }
+        // Eğer FCM'den telefon gelmediyse, yerel eşleşme/rehberden çözmeye çalış
+        if (callerPhone.isEmpty()) {
+            callerPhone = resolveCallerPhone(from);
+        }
 
         if (callId.isEmpty() || from.isEmpty()) {
             Log.w(TAG, "handleIncomingCall: eksik alanlar callId=" + callId + " from=" + from);
@@ -980,13 +1008,33 @@ public class KaytomBackgroundRelayService extends Service {
         intent.putExtra(EXTRA_CALL_ID, callId);
         intent.putExtra(EXTRA_CALLER, from); // Bu userId (Tomkay ID), telefon numarası DEĞIL
         intent.putExtra(EXTRA_CALL_KIND, callKind);
+        // Çağıran bilgilerini de ekle (JS tarafı için)
+        intent.putExtra("callerName", callerName);
+        intent.putExtra("callerPhone", callerPhone);
         // SDP varsa aktar (call-start yolu)
         if (msg.has("sdp") && !msg.get("sdp").isJsonNull()) {
             intent.putExtra("sdp", msg.get("sdp").getAsString());
         }
         sendBroadcast(intent);
 
-        showIncomingCallNotification(callId, callerName, "video".equals(callKind));
+        showIncomingCallNotification(callId, callerName, callerPhone, "video".equals(callKind));
+    }
+    
+    /**
+     * Çağıran Tomkay ID'sinden telefon numarasını çözmeye çalışır.
+     * Önce phoneToId eşleme tablosundan, sonra kullanıcı profillerinden bakar.
+     */
+    private String resolveCallerPhone(String callerId) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        // 1. Kaydedilmiş telefon numaralarını kontrol et (phone-register sırasında kaydedilenler)
+        String phone = prefs.getString("peer_phone_" + callerId, "");
+        if (!phone.isEmpty()) return phone;
+        
+        // 2. Kullanıcı profillerindeki telefon alanını kontrol et
+        // Not: Native servis tam kullanıcı profiline erişemez, bu yüzden
+        // WebView tarafında (JS) çözümleme yapılır. Burada boş dönerse
+        // JS tarafı contacts/users cache'inden çözecek.
+        return "";
     }
 
     /**
@@ -999,13 +1047,27 @@ public class KaytomBackgroundRelayService extends Service {
         String from = msg.has("from") ? msg.get("from").getAsString() : "bilinmeyen";
         String mid = msg.has("mid") ? msg.get("mid").getAsString() : "";
         
+        // Gönderen adı/telefonu: fromName/fromPhone (FCM/send yolu) veya yerel çözümleme
+        String senderName = "";
+        String senderPhone = "";
+        if (msg.has("fromName") && !msg.get("fromName").isJsonNull()) {
+            senderName = msg.get("fromName").getAsString();
+        }
+        if (msg.has("fromPhone") && !msg.get("fromPhone").isJsonNull()) {
+            senderPhone = msg.get("fromPhone").getAsString();
+        }
+        // Yerel çözümleme dene
+        if (senderPhone.isEmpty()) {
+            senderPhone = resolveCallerPhone(from);
+        }
+        
         Log.d(TAG, "Şifreli zarf alındı (native çözmez): mid=" + mid + " from=" + from);
         
         // WebView'e devret (açıldığında çözecek)
         broadcastIncomingMessage(msg);
         
-        // Basit bildirim göster (içerik çözülemediği için genel)
-        showMessageNotification(from, "Yeni şifreli mesaj");
+        // Bildirim göster - gönderen adı/numarası ile
+        showMessageNotification(from, senderName, senderPhone, "Yeni mesaj");
     }
 
     /**
@@ -1017,23 +1079,32 @@ public class KaytomBackgroundRelayService extends Service {
         prefs.edit().putString("peer_xpub_" + peerId, xPubB64).apply();
     }
 
-    private void showIncomingCallNotification(String callId, String caller, boolean video) {
-        Intent openIntent = new Intent(this, MainActivity.class);
+    private void showIncomingCallNotification(String callId, String callerName, String callerPhone, boolean video) {
+        // kaytom://call/... URL şeması kullan - Capacitor App plugin bu URL'yi yakalar
+        // ve JS tarafına appUrlOpen olayı olarak iletir.
+        StringBuilder url = new StringBuilder("kaytom://call/");
+        url.append(callId);
+        url.append("?kind=").append(video ? "video" : "audio");
+        if (callerName != null && !callerName.trim().isEmpty()) {
+            url.append("&callerName=").append(Uri.encode(callerName));
+        }
+        if (callerPhone != null && !callerPhone.trim().isEmpty()) {
+            url.append("&callerPhone=").append(Uri.encode(callerPhone));
+        }
+        Intent openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.toString()));
         openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        openIntent.putExtra("kaytom_open", "call");
-        openIntent.putExtra("kaytom_call", true);
-        openIntent.putExtra("callId", callId);
-        openIntent.putExtra("caller", caller);
-        openIntent.putExtra("video", video);
         
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
         PendingIntent openPending = PendingIntent.getActivity(this, 9114, openIntent, flags);
 
         String title = video ? "Gelen görüntülü arama" : "Gelen sesli arama";
+        // Öncelik: görünen isim > telefon numarası > "KAYTOM"
+        String displayText = callerName != null && !callerName.trim().isEmpty() ? callerName :
+                             (callerPhone != null && !callerPhone.trim().isEmpty() ? callerPhone : "KAYTOM");
         Notification notification = new NotificationCompat.Builder(this, CALL_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle(title)
-                .setContentText(caller)
+                .setContentText(displayText)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setCategory(Notification.CATEGORY_CALL)
@@ -1051,19 +1122,22 @@ public class KaytomBackgroundRelayService extends Service {
         wakeUpScreen();
     }
 
-    private void showMessageNotification(String from, String preview) {
+    private void showMessageNotification(String senderId, String senderName, String senderPhone, String preview) {
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         openIntent.putExtra("kaytom_open", "message");
-        openIntent.putExtra("conversationId", from);
+        openIntent.putExtra("conversationId", senderId);
         
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
         PendingIntent openPending = PendingIntent.getActivity(this, 9115, openIntent, flags);
 
+        // Öncelik: görünen isim > telefon numarası > "KAYTOM"
+        String displayTitle = senderName != null && !senderName.trim().isEmpty() ? senderName :
+                              (senderPhone != null && !senderPhone.trim().isEmpty() ? senderPhone : "KAYTOM");
         Notification notification = new NotificationCompat.Builder(this, MESSAGE_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setContentTitle("KAYTOM")
-                .setContentText(from + ": " + preview)
+                .setContentTitle(displayTitle)
+                .setContentText(preview)
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)

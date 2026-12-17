@@ -47,6 +47,8 @@ function routePush(payload: Record<string, unknown> | null | undefined): void {
     kind: String(payload.kind ?? ''),
     type: String(payload.type ?? ''),
     callId: String(payload.callId ?? ''),
+    fromName: String(payload.fromName ?? ''),
+    fromPhone: String(payload.fromPhone ?? ''),
   })
   window.dispatchEvent(new CustomEvent(PUSH_EVENT, { detail: payload }))
   wakeTomkay()
@@ -59,7 +61,7 @@ async function consumePending(): Promise<void> {
 
 /**
  * FCM jetonunu sessizce tazeler: uygulama ön plana geldiğinde veya ağ
- * değiştiğinde jeton döndürülmüş olabilir. Yeni jeton röleye kaydedilir ve
+ * değiştiğinde jeton döndürmüş olabilir. Yeni jeton röleye kaydedilir ve
  * bekleyen WebSocket bağlantısı uyandırılır.
  */
 export async function refreshPushRegistration(): Promise<void> {

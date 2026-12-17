@@ -141,7 +141,9 @@ public class KaytomRelayPlugin extends Plugin {
         String xPriv = call.getString("xPriv");
         Boolean keepalive = call.getBoolean("keepalive", false);
         String ntfyTopic = call.getString("ntfyTopic");
+        Log.d(TAG, "saveBackgroundCredentials called: userId=" + userId + " phone=" + phone + " relayUrl=" + relayUrl);
         if (userId == null || phone == null || relayUrl == null || edPub == null || edPriv == null || xPub == null || xPriv == null) {
+            Log.w(TAG, "saveBackgroundCredentials: Missing required parameters");
             call.reject("Missing required parameters");
             return;
         }
