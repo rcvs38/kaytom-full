@@ -8,8 +8,7 @@ buildscript {
     }
     dependencies {
         classpath 'com.android.tools.build:gradle:8.2.1'
-        // google-services plugin sadece google-services.json varsa uygulanacak
-        // (app/build.gradle içinde koşullu uygulanır)
+        classpath 'com.google.gms:google-services:4.4.1'
     }
 }
 
